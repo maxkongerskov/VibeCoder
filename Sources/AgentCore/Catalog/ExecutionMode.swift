@@ -14,10 +14,10 @@
 //    yolo   — "Edit and run commands with fewer confirmations."
 //
 //  VibeCoder's backend today has two levers: `safeModeOn` (enforces
-//  path + shell allow-lists) and `patchReviewCoordinator` (surfaces a
-//  sheet before each write). The mapping below is the closest faithful
-//  projection of z.code's 4 modes onto those levers — it is honest
-//  about which modes are fully backed vs. aspirational.
+//  path + shell allow-lists) and `patchReviewCoordinator` (host review
+//  in the composer before each write). The mapping below is the closest
+//  faithful projection of z.code's 4 modes onto those levers — it is
+//  honest about which modes are fully backed vs. aspirational.
 //
 
 import Foundation
@@ -28,7 +28,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
     /// Inspect the code and present a plan before editing.
     case plan
 
-    /// Ask before each file changes (patch review sheet surfaces).
+    /// Ask before each file changes (host review in the composer).
     case build
 
     /// Edit selected files or relevant workspace files automatically.
@@ -88,7 +88,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
     //
     // VibeCoder has two backend levers today:
     //   1. safeModeOn       — enforces allow-lists (paths + shell prefixes)
-    //   2. patchReview      — surfaces a sheet before each file write
+    //   2. patchReview      — host review in the composer before each file write
     //
     // We map the 4 z.code modes onto these levers as faithfully as
     // possible. Modes that can't be fully backed yet (plan's read-only
@@ -114,7 +114,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    /// Whether this mode enables the per-file patch review sheet.
+    /// Whether this mode enables per-file host review in the composer.
     ///
     /// `build` (Ask) asks before each change. Other modes do not interrupt.
     public var enablesPatchReview: Bool {
@@ -146,13 +146,13 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
             You may update the session plan file only (create_plan / update_todo / revise_plan, \
             or write the canonical plan.md under .agentos/plans/<conversation>/plan.md).
             You MUST NOT edit application source, delete/move project files, or run mutating shell.
-            Produce a clear implementation plan; when ready, ask the user to approve and switch \
-            to Auto or Full access before making code changes.
+            Produce a clear implementation plan; when ready, ask the user to approve. \
+            Approval switches to Ask; file edits then wait in the composer (Apply / Reject).
             """
         case .build:
             return """
             # Execution mode: ASK before changes
-            File mutations require explicit user approval in a review sheet. \
+            File mutations require explicit host review in the composer (Apply / Reject). \
             Prefer small, reviewable edits. Shell commands are allowed but \
             stay within Safe Mode allow-lists when active.
             """
@@ -167,8 +167,9 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         case .yolo:
             return """
             # Execution mode: FULL access
-            You may edit files and run commands with minimal confirmation. \
-            Still prefer reversible, well-scoped changes.
+            You may edit files and run commands with fewer confirmations. \
+            Schedule mutations (cron_create / cron_update / cron_delete) still wait \
+            on a confirm card in the composer. Still prefer reversible, well-scoped changes.
             """
         }
     }

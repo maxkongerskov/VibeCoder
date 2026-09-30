@@ -66,9 +66,9 @@ final class HarnessSkepticFixTests: XCTestCase {
         await RememberedGrants.shared.clear()
     }
 
-    // MARK: - Remembered allow actually allows (Ask without reviewer)
+    // MARK: - Remembered allow skips the Ask *authorization* gate
 
-    func testRememberedAllowSkipsAskModeGate() async throws {
+    func testRememberedAllowDoesNotSilentWriteWithoutHostReview() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("rem-allow-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -77,21 +77,31 @@ final class HarnessSkepticFixTests: XCTestCase {
         let key = GrantKey(projectKey: root.path, toolName: "write_file")
         await RememberedGrants.shared.remember(.allow, for: key)
 
-        // Ask mode, no patch reviewer — would deny without remembered allow.
+        // Tool-level Always still skips ToolAuthorization `.ask`, but Ask
+        // without a host PatchReviewer must fail closed (composer row).
         let context = ToolContext(
             projectRoot: root,
             conversationID: UUID(),
             executionMode: .build)
         let file = root.appendingPathComponent("ok.txt")
-        let result = try await ToolRegistry.shared.execute(
-            name: "write_file",
-            arguments: ToolArguments(dictionary: [
-                "path": file.path,
-                "content": "granted",
-            ]),
-            context: context)
-        XCTAssertFalse(result.isError, result.content)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "granted")
+        do {
+            _ = try await ToolRegistry.shared.execute(
+                name: "write_file",
+                arguments: ToolArguments(dictionary: [
+                    "path": file.path,
+                    "content": "granted",
+                ]),
+                context: context)
+            XCTFail("Ask with no PatchReviewer must not write, even with remembered allow")
+        } catch let err as ToolError {
+            guard case .permissionDenied = err else {
+                return XCTFail("expected permissionDenied, got \(err)")
+            }
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: file.path),
+            "remembered allow must not skip missing host review in Ask"
+        )
     }
 
     func testMutationReviewDoesNotAutoRememberAllowOrNever() async throws {

@@ -37,7 +37,7 @@ Lands in a new conversation with Coder defaults once a backend answers `/v1/mode
 
 ### 4.2 Main window
 
-`NavigationSplitView`. Sidebar + detail; patch / approval / worktree review are **sheets**, not a third column. Visual rail: `UI_DESIGN.md` (orange + SF). Do not resurrect 2026-06 chrome (4-icon sidebar, Geist/Azure, license, onboarding, header Safe/model pills).
+`NavigationSplitView`. Sidebar + detail; **not** a third column. Ask-mode patch review and shell / MCP / schedule approval are in-thread composer rows + faded receipts (`PatchReviewCoordinator.pendingBatch`, `approvalRequested` / `approvalSettled`). Worktree Merge/Discard stays a user-driven **sheet**. Visual rail: `UI_DESIGN.md` (orange + SF). Do not resurrect 2026-06 chrome (4-icon sidebar, Geist/Azure, license, onboarding, header Safe/model pills).
 
 **Sidebar** (Claude-style, not a 4-list segmented bar):
 - **Chat** — Recents / tasks. ⌘N new task.
@@ -77,7 +77,7 @@ The 2026-06 ASCII "LOAD SETTINGS / GPU offload / KV cache" panel is **retired**.
 
 ### 4.4 Modals & sheets
 
-- **Patch review sheet.** Side-by-side syntax-highlighted diff (Tree-sitter). Per-hunk Accept/Reject. "Apply all" / "Reject all" shortcuts. Triggered for every `apply_patch` in Safe Mode; opt-in elsewhere.
+- **In-thread patch review (composer).** Ask mode (`ExecutionMode.build`) + `apply_patch` takes over the composer (`PatchReviewCoordinator.pendingBatch`): file-level Accept / Reject, scrolling diff, Apply / Reject all, faded transcript receipt. Not a covering sheet. Worktree Merge/Discard stays a sheet.
 - **Worktree review sheet.** Live worktree status + file-by-file diff vs main. Merge / Discard / Continue working buttons.
 - **No product license / trial UI.** The app does not require a license key.
 - **Updates.** Manual DMG / GitHub Releases (Sparkle removed).
@@ -373,7 +373,7 @@ schemas or proxy depending on `configure` — check the server you started.
 Do **not** document serve as “schemas-only Local API”; that was PB7 and is
 **wrong** for the Settings opt-in (D1).
 
-Usage: Xcode 16 → Settings → Intelligence → Add provider → `http://localhost:11435/v1`. With the agent-loop toggle **off** (default), completions are a plain proxy. With it **on**, the request runs a **bounded AgentLoop** against the bound project: tools **execute** server-side (PathConfinement to that root; no worktree, no patch-review sheet, no shell-approval coordinator — shell/MCP `.ask` hard-deny). Still **not** “Xcode is Cursor.” The full in-app chat remains the primary agent surface (worktrees, review UI, MCP).
+Usage: Xcode 16 → Settings → Intelligence → Add provider → `http://localhost:11435/v1`. With the agent-loop toggle **off** (default), completions are a plain proxy. With it **on**, the request runs a **bounded AgentLoop** against the bound project: tools **execute** server-side (PathConfinement to that root; no worktree, no composer patch review, no shell-approval coordinator — shell/MCP `.ask` hard-deny). Still **not** “Xcode is Cursor.” The full in-app chat remains the primary agent surface (worktrees, composer review, MCP).
 
 **The local server is started from the app (Settings → Local API → Start).** Headless automation can construct `AgentOSServeServer` / `LocalAPIServer` with an explicit backend.
 
@@ -654,6 +654,7 @@ When this doc is amended, log the change here with date + reason. The doc itself
 
 | Date | Section | Change | Reason |
 |---|---|---|---|
+| 2026-09-13 | §4.2, §4.4, §5.7 | **Patch review is a composer row**, not a covering sheet. Ask-mode `apply_patch` binds `PatchReviewCoordinator.pendingBatch` (file-level Apply / Reject + faded receipt). Worktree Merge/Discard stays a user-driven sheet. Local API still has no composer patch review. | Conversation-contract honesty; `UI_DESIGN.md` §4.4 already shipped in-thread |
 | 2026-08-21 | — | **CloudBots slice 0 is specified in `ARCHITECTURE-v2.md`** (stub + cloud label + honesty tests + no CI phone-home). Freeze §1 unchanged: CloudBots still **do not ship** as product. | App tests compile; thin slice unblocked |
 | 2026-08-21 | — | **v2 lives next door.** `ARCHITECTURE-v2.md` is the target (CloudBots labeled cloud teammates). This freeze is unchanged: CloudBots do **not** ship. | Max architecture v2; do not rewrite §1 |
 | 2026-08-21 | README, §3 | **PLAN.md exists.** README points at it. CloudBots still gated on App-test compile. | Lead Chief eedbd56 |

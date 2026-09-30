@@ -500,6 +500,12 @@ public actor ToolRegistry {
         case .deny(let reason):
             throw ToolError.permissionDenied(reason)
         case .ask(let reason):
+            // Confirm-card cron tools suspend in their body via
+            // ShellApproval.resolveAsk with the full untruncated schedule
+            // block. Do not reconstruct truncated args here (double card).
+            if ToolAuthorization.scheduleConfirmCardTools.contains(meta.name) {
+                return
+            }
             // Ask mode with a patch reviewer: only tools that call
             // MutationReview in their body may pass through. Others fail
             // closed or use ShellApproval (never silent write).

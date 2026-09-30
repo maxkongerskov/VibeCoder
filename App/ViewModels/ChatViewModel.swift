@@ -60,7 +60,8 @@ final class ChatViewModel: ObservableObject {
     internal var usageAnchorModelID: String?
     /// Quiet human-facing status. Never shows iteration/loop counters.
     @Published var statusLine: String = ""
-    @Published var pendingPatch: PendingPatch?          // patch awaiting review
+    /// Unused leftover. Live Ask-mode review is `PatchReviewCoordinator.pendingBatch`.
+    @Published var pendingPatch: PendingPatch?
 
     /// UI state for tool calls keyed by the assistant message that triggered
     /// them. Seeded as `.pending` when an `.assistantMessage` carries
@@ -162,6 +163,10 @@ final class ChatViewModel: ObservableObject {
     /// Ephemeral transcript cards (compaction, etc.) — not stored on the
     /// conversation wire history, but shown in-session for trust/UX.
     @Published var transcriptNotices: [TranscriptNotice] = []
+
+    /// In-thread shell/MCP approval receipts, keyed by `ShellApprovalRequest.id`.
+    /// Seeded by `.approvalRequested`, faded by `.approvalSettled`.
+    @Published var approvalReceipts: [ShellApprovalReceipt] = []
 
     private var jobPollTask: Task<Void, Never>?
 
@@ -612,7 +617,7 @@ final class ChatViewModel: ObservableObject {
         let steps = activePlan?.todos.map { "\($0.id). \($0.text)" }.joined(separator: "\n") ?? ""
         statusLine = "Plan approved — continuing in Ask mode…"
         let prompt = """
-        Plan approved. Implement it now (Ask mode — expect review sheets on file edits).
+        \(SwitchModeCardCopy.implementAfterApprove)
 
         Goal: \(goalBit)
 
@@ -1361,9 +1366,9 @@ final class ChatViewModel: ObservableObject {
             self.turnInterjectionEpoch = await InterjectionBuffer.shared.currentEpoch(
                 conversationId: convoId)
         }
-        // Fail-closed any open approval sheets so the turn can unwind.
+        // Fail-closed any open approval / patch review so the turn can unwind.
         app?.shellApprovalCoordinatorService.denyPendingAndDrain()
-        app?.patchReviewCoordinator.resolve(.rejectAll)
+        app?.patchReviewCoordinator.rejectIfStillPending()
         runTask?.cancel()
     }
 
@@ -1588,6 +1593,7 @@ final class ChatViewModel: ObservableObject {
         if s.hasPrefix("Iteration") || s.hasPrefix("iter ") { return true }
         return s == "Starting…" || s == "Working…" || s == "Thinking…"
             || s == "Orchestrator planning…" || s == "Executing plan…"
+            || s == ShellApprovalCopy.waitingActivity
     }
 
     private static func humanToolVerb(_ toolName: String) -> String {
@@ -2061,6 +2067,26 @@ final class ChatViewModel: ObservableObject {
         case .pendingQuestion:
             statusLine = "Waiting for your answer…"
             currentActivityLabel = "Waiting for your answer…"
+
+        case .approvalRequested(let request):
+            if let idx = approvalReceipts.firstIndex(where: { $0.id == request.id }) {
+                approvalReceipts[idx] = ShellApprovalReceipt(request: request)
+            } else {
+                approvalReceipts.append(ShellApprovalReceipt(request: request))
+            }
+            statusLine = ShellApprovalCopy.waitingActivity
+            currentActivityLabel = ShellApprovalCopy.waitingActivity
+
+        case .approvalSettled(let id, let decision):
+            if let idx = approvalReceipts.firstIndex(where: { $0.id == id }) {
+                approvalReceipts[idx].decision = decision
+            }
+            if statusLine == ShellApprovalCopy.waitingActivity {
+                setStatus("Thinking…")
+            }
+            if currentActivityLabel == ShellApprovalCopy.waitingActivity {
+                currentActivityLabel = "Thinking…"
+            }
 
         case .info(let msg):
             handleInfoStatus(msg)
@@ -2599,9 +2625,8 @@ final class ChatViewModel: ObservableObject {
     }
 }
 
-/// Marker for the PatchReviewSheet flow. P0 doesn't yet route patches
-/// through review (the agent applies them directly); P1 hooks
-/// `apply_patch` to pause here and wait for user accept/reject.
+/// Dead P0 marker. Do not bind UI to this — Ask-mode review is
+/// `PatchReviewCoordinator.pendingBatch` in the composer.
 struct PendingPatch: Identifiable {
     let id = UUID()
     let path: String

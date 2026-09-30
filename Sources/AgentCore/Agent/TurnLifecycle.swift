@@ -110,7 +110,7 @@ public enum SystemReminder: Sendable {
     /// while execution mode is plan.
     public static let planModeCadence = """
         # System reminder — plan mode
-        You are still in plan mode (hard read-only). Inspect, search, and keep the session plan current with `create_plan` or `update_todo`. Do not edit application source, delete or move project files, or run mutating shell. When the plan is ready, ask the user to approve and switch to Ask, Auto, or Full.
+        You are still in plan mode (hard read-only). Inspect, search, and keep the session plan current with `create_plan` or `update_todo`. Do not edit application source, delete or move project files, or run mutating shell. When the plan is ready, ask the user to approve. Approval switches to Ask; file edits then wait in the composer.
         """
 
     /// Injected after `ChatLoop.todoNudgeHumanTurns` human turns with no

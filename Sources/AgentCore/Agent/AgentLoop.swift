@@ -299,7 +299,10 @@ public actor AgentLoop {
 
         // Index of the first message of THIS turn — the edit-verification
         // gate only looks at what changed after this point.
-        let turnStartIndex = convo.messages.count - 1
+        // Reactive compact can replace `convo.messages` with a shorter
+        // array. Retarget this after a shrink: an index above `count`
+        // traps on `messages[turnStartIndex...]`.
+        var turnStartIndex = convo.messages.count - 1
 
         // `worktreeRootURL` is non-nil only when worktree mode is on AND
         // `projectRoot` is set — it derives `<projectPath>-agentcore-<id>`
@@ -565,8 +568,10 @@ public actor AgentLoop {
             // Unlocked deferred tools stay available for the rest of the turn.
             if iteration > 1 && !config.rawMode {
                 let alwaysRelevant = toolClassification.alwaysRelevant
+                // `PartialRangeFrom` requires lowerBound <= endIndex.
+                let scanFrom = min(max(turnStartIndex, 0), convo.messages.count)
                 let usedThisTurn = Set(
-                    convo.messages[turnStartIndex...]
+                    convo.messages[scanFrom...]
                         .flatMap { $0.toolCalls }
                         .map { $0.name }
                 )
@@ -751,6 +756,9 @@ public actor AgentLoop {
                     if didShrink {
                         refill.recordCompact()
                         pendingPostCompactRefresh = true
+                        turnStartIndex = Self.turnStartIndexAfterRewrite(
+                            messages: convo.messages,
+                            turnMessageID: userMsg.id)
                     }
                     if refill.shouldHardStop() {
                         return await finishRapidRefillBlocked(
@@ -1956,6 +1964,19 @@ public actor AgentLoop {
             planModeExited: exited,
             disabledToolNames: context.disabledToolNames
         )
+    }
+
+    /// Cursor for "this turn" after `applyReactiveCompact` replaces `messages`.
+    /// The original user message keeps its id when it survives the cut.
+    /// Otherwise `count` is a valid empty suffix (`lowerBound == endIndex`).
+    private static func turnStartIndexAfterRewrite(
+        messages: [ChatMessage],
+        turnMessageID: UUID
+    ) -> Int {
+        if let idx = messages.firstIndex(where: { $0.id == turnMessageID }) {
+            return idx
+        }
+        return messages.count
     }
 
     /// Persist FullReplace (then Semantic) after a context-overflow stream error.

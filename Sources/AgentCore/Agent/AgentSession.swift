@@ -91,12 +91,21 @@ public actor AgentSession {
         // the loop has always owned this responsibility.
         await onEvent(.turnStarted)
 
-        // Build the AgentLoop and run it.
+        // Same ShellApprovalCoordinator — attach the turn's AgentEvent sink
+        // so `.approvalRequested` / `.approvalSettled` reach the host without
+        // an AgentLoop rewrite.
+        var loopConfig = definition.loopConfig
+        if let coordinator = loopConfig.shellApprovalCoordinator {
+            loopConfig.shellApprovalCoordinator = coordinator.withEvents { event in
+                await onEvent(event)
+            }
+        }
+
         let loop = AgentLoop(
             backend: definition.backend,
             model: definition.model,
             registry: toolRegistry,
-            config: definition.loopConfig
+            config: loopConfig
         )
 
         let finalConvo = try await loop.run(

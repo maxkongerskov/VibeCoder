@@ -118,6 +118,17 @@ public enum AgentEvent: Sendable {
     /// "Waiting for your answer…" status line and surfaces the question card.
     case pendingQuestion(AgentQuestion)
 
+    /// Shell / MCP / executes `.ask` is waiting on `ShellApprovalCoordinator`.
+    /// Same request the coordinator's `review` callback receives — not a
+    /// second approval path. Host should show an in-thread decision
+    /// (composer row), not cover the transcript.
+    case approvalRequested(ShellApprovalRequest)
+
+    /// The matching `approvalRequested` settled. `id` is
+    /// `ShellApprovalRequest.id`. Host should fade the decision into a
+    /// transcript receipt. Emitted before deny/never throw.
+    case approvalSettled(id: UUID, decision: ShellApprovalDecision)
+
     /// Context compaction ran for the wire history. UI should surface
     /// a short notice (not silent).
     case contextCompacted(summaryPreview: String, droppedMessages: Int)

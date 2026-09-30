@@ -127,7 +127,10 @@ public struct ApplyPatchTool: Tool {
             }
         }
 
-        // ── Step 2: optionally consult the host's PatchReviewer.
+        // ── Step 2: consult the host's PatchReviewer (composer row).
+        // Ask without a reviewer must not auto-accept — same fail-closed
+        // gate as MutationReview.requireApproval. Auto / Full still write.
+        try MutationReview.requireHostReviewerIfAsk(context)
         let decision: PatchDecision = await {
             guard let reviewer = context.patchReviewer else { return .acceptAll }
             var needsReview: [PatchPreview] = []

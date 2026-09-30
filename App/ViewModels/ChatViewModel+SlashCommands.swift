@@ -123,6 +123,7 @@ extension ChatViewModel {
         artifactCards.removeAll()
         toolCallsByMessage.removeAll()
         transcriptNotices.removeAll()
+        approvalReceipts.removeAll()
         goalStatusText = nil
         goalDescription = nil
         sessionGoal = nil

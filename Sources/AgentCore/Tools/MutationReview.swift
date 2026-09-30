@@ -2,15 +2,17 @@
 //  MutationReview.swift
 //
 //  Shared gate for write/edit/delete tools when the host installs a
-//  PatchReviewer (Ask / build execution mode). Reuses the same review
-//  sheet as apply_patch so every mutating tool is confirmed.
+//  PatchReviewer (Ask / build execution mode). Reuses the same host
+//  review (composer row) as apply_patch so every mutating tool is
+//  confirmed. There is no second review path and no AgentEvent for
+//  this gate — the App binds PatchReviewCoordinator.pendingBatch.
 //
 //  Does NOT touch RememberedGrants — one-shot Accept/Reject must not
 //  become permanent allow/never. Hosts may call RememberedGrants only
 //  on an explicit "Always allow" / "Never allow" UI action.
 //
 //  Phase A PA1: previews carry real line-based hunks synthesized from
-//  original/updated content so the Ask sheet is never empty when the
+//  original/updated content so the host review is never empty when the
 //  file actually changes (edit_file / write_file / delete / move).
 //
 
@@ -18,10 +20,24 @@ import Foundation
 
 public enum MutationReview {
 
+    /// Ask (`.build`) must have a host `PatchReviewer` (composer row).
+    /// Auto / Full may write without review. Shared by `requireApproval`
+    /// and `apply_patch` so Ask never silent-writes when the host forgot
+    /// to install review.
+    public static func requireHostReviewerIfAsk(_ context: ToolContext) throws {
+        guard context.executionMode == .build, context.patchReviewer == nil else {
+            return
+        }
+        throw ToolError.permissionDenied(
+            "Ask mode requires a host patch review. No files modified.")
+    }
+
     /// Present a one-file change to the user when a reviewer is installed.
-    /// No-op when `context.patchReviewer` is nil (Auto / Full modes).
+    /// No-op when `context.patchReviewer` is nil in Auto / Full. Ask
+    /// (`.build`) with a nil reviewer fails closed instead of writing.
     ///
-    /// - Throws: `ToolError.permissionDenied` if the user rejects.
+    /// - Throws: `ToolError.permissionDenied` if Ask has no host review
+    ///   or the user rejects.
     public static func requireApproval(
         path: String,
         original: String,
@@ -29,8 +45,10 @@ public enum MutationReview {
         context: ToolContext,
         toolName: String = "__path__"
     ) async throws {
-        // Durable / session directory grants skip the sheet (user already
-        // chose Always allow for this folder or an ancestor).
+        try requireHostReviewerIfAsk(context)
+
+        // Durable / session directory grants skip the host review (user
+        // already chose Always allow for this folder or an ancestor).
         // Use path/dir grants only — never treat tool-level Always for
         // write_file as covering edit/delete/move.
         if await pathIsCoveredByGrant(path, context: context, toolName: toolName) {

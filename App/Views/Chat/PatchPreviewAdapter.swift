@@ -2,11 +2,11 @@
 //  PatchPreviewAdapter.swift
 //
 //  Translates AgentCore's `PatchPreview` (UnifiedDiff-flavoured) into
-//  the UI-side `FilePatch` shape `PatchReviewSheetV2` renders. The
+//  the UI-side `FilePatch` shape the composer row renders. The
 //  mapping is mechanical: each `UnifiedDiff.Hunk` becomes a
 //  `PatchHunk`; each `UnifiedDiff.Line` becomes a `DiffLine`. The
 //  hunk header string is built from the hunk's line range so the
-//  sheet's "@@ -X,Y +A,B @@" chip carries real coordinates.
+//  composer's "@@ -X,Y +A,B @@" chip carries real coordinates.
 //
 //  Identity: UI `FilePatch.id` is a fresh local UUID — it does NOT
 //  equal `PatchPreview.id`. The host (`ChatView`) keeps a
@@ -17,7 +17,7 @@
 //
 //  Phase A PA1: if a preview arrives with empty hunks but differing
 //  original/updated content (legacy callers), synthesize display hunks
-//  so the Ask sheet never shows a blank accept.
+//  so the composer row never shows a blank accept.
 //
 
 import Foundation

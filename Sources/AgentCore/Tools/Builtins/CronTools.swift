@@ -125,6 +125,10 @@ public struct CronCreateTool: Tool {
             frequency: frequency,
             timeOfDayMinutes: parsedTime.minutes,
             setupComplete: true)
+        try await CronToolSupport.requireConfirmCard(
+            toolName: Self.name,
+            arguments: CronToolSupport.confirmArguments(for: task),
+            context: context)
         await store.add(task)
         return ToolResult(
             content: """
@@ -279,6 +283,10 @@ public struct CronUpdateTool: Tool {
             task.projectFolder = CronToolSupport.parseProjectFolder(folderIn, defaultFolder: nil)
         }
 
+        try await CronToolSupport.requireConfirmCard(
+            toolName: Self.name,
+            arguments: CronToolSupport.confirmArguments(for: task),
+            context: context)
         await store.update(task)
         return ToolResult(content: """
             Updated schedule.
@@ -324,6 +332,10 @@ public struct CronDeleteTool: Tool {
         guard let task = await store.task(id: id) else {
             return ToolResult(content: CronToolSupport.unknownID(id), isError: true)
         }
+        try await CronToolSupport.requireConfirmCard(
+            toolName: Self.name,
+            arguments: CronToolSupport.confirmArguments(for: task),
+            context: context)
         await store.remove(id: id)
         return ToolResult(content: "Deleted schedule \(task.id.uuidString) (\(task.name)).")
     }
@@ -334,6 +346,38 @@ public struct CronDeleteTool: Tool {
 private enum CronToolSupport {
     static let maxTasks = 20
     static let appOpenNote = "Schedules run only while the app is open."
+
+    /// Same `ShellApprovalCoordinator` as shell — not a second review path.
+    /// Plan denies. Nil coordinator (headless) throws and does not persist.
+    static func requireConfirmCard(
+        toolName: String,
+        arguments: ToolArguments,
+        context: ToolContext
+    ) async throws {
+        if context.executionMode == .plan {
+            throw ToolError.permissionDenied(
+                "Plan mode: scheduling is blocked. "
+                + "Switch to Ask after the plan is approved. File edits then wait in the composer.")
+        }
+        try await ShellApproval.resolveAsk(
+            toolName: toolName,
+            arguments: arguments,
+            reason: "Schedule mutation requires confirmation for '\(toolName)'",
+            context: context)
+    }
+
+    static func confirmArguments(for task: ScheduledTask) -> ToolArguments {
+        var dict: [String: Any] = [
+            "id": task.id.uuidString,
+            "name": task.name,
+            "prompt": task.shortPrompt,
+            "frequency": task.frequency.rawValue,
+        ]
+        if let mins = task.timeOfDayMinutes {
+            dict["timeOfDayMinutes"] = mins
+        }
+        return ToolArguments(dictionary: dict)
+    }
 
     static func parseFrequency(_ raw: String) -> TaskFrequency? {
         TaskFrequency(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())

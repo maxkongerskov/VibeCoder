@@ -87,7 +87,7 @@ final class BugHuntPhaseAMutationReviewTests: XCTestCase {
         )
         let captured = box.previews
         XCTAssertEqual(captured.count, 1)
-        XCTAssertFalse(captured[0].hunks.isEmpty, "requireApproval must populate hunks for Ask sheet")
+        XCTAssertFalse(captured[0].hunks.isEmpty, "requireApproval must populate hunks for host review")
         XCTAssertGreaterThanOrEqual(captured[0].hunks.count, 1)
         XCTAssertEqual(captured[0].originalContent, original)
         XCTAssertEqual(captured[0].updatedContent, updated)

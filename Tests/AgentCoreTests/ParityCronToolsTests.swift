@@ -32,7 +32,11 @@ final class ParityCronToolsTests: XCTestCase {
     }
 
     private func ctx(project: URL? = nil) -> ToolContext {
-        ToolContext(projectRoot: project ?? dir, conversationID: UUID())
+        ToolContext(
+            projectRoot: project ?? dir,
+            shellApprovalCoordinator: ShellApprovalReviewer { _ in .once },
+            conversationID: UUID()
+        )
     }
 
     private func args(_ dict: [String: Any]) -> ToolArguments {

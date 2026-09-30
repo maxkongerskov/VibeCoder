@@ -35,6 +35,8 @@ project.pbxproj.bak*
 # ── Logs / traces ──────────────────────────────────────────────────
 *.log
 traces/
+# Coding-loop state written by the in-process orchestrator.
+.loop/
 
 # ── Distribution outputs ───────────────────────────────────────────
 dist/

@@ -83,7 +83,12 @@ struct MentionAwareComposer: View {
                         .padding(.horizontal, sideGutter)
                 }
 
-                InputBarViewV2(
+                ShellApprovalComposerBinder(coordinator: app.shellApprovalCoordinatorService) { pending, queued, decide in
+                    PatchReviewComposerBinder(
+                        coordinator: app.patchReviewCoordinator,
+                        projectRoot: projectRoot
+                    ) { batch, patchQueued, applyPatch, rejectPatch, alwaysFolder in
+                    InputBarViewV2(
                     text: $text,
                     attachments: $attachments,
                     onSend: onSend,
@@ -91,6 +96,42 @@ struct MentionAwareComposer: View {
                     isEmptyChat: isEmptyChat,
                     onCancel: onCancel,
                     hasSelectedModel: hasSelectedModel,
+                    consumeReturn: {
+                        guard mentionSearch.showPopup,
+                              let candidate = mentionSearch.selectedCandidate else { return false }
+                        selectCandidate(candidate)
+                        return true
+                    },
+                    consumeMove: { direction in
+                        guard mentionSearch.showPopup else { return false }
+                        if direction < 0 {
+                            mentionSearch.selectPrevious()
+                        } else {
+                            mentionSearch.selectNext()
+                        }
+                        return true
+                    },
+                    consumeEscape: {
+                        if pending != nil {
+                            decide(.deny)
+                            return true
+                        }
+                        if batch != nil {
+                            rejectPatch()
+                            return true
+                        }
+                        guard mentionSearch.showPopup else { return false }
+                        mentionSearch.dismiss()
+                        return true
+                    },
+                    pendingApproval: pending,
+                    queuedApprovalCount: queued,
+                    onApprovalDecide: decide,
+                    pendingPatch: pending == nil ? batch : nil,
+                    queuedPatchCount: patchQueued,
+                    onPatchApply: applyPatch,
+                    onPatchRejectAll: rejectPatch,
+                    onPatchAlwaysAllowFolder: alwaysFolder,
                     contextTokens: contextTokens,
                     contextLimit: contextLimit,
                     contextBreakdown: contextBreakdown,
@@ -100,7 +141,9 @@ struct MentionAwareComposer: View {
                     minSideMargin: sideGutter,
                     fontSize: Theme.ChatLayout.bodyFontSize,
                     promptHistory: promptHistory
-                )
+                    )
+                    }
+                }
             }
             .zIndex(1)
         }
@@ -133,27 +176,7 @@ struct MentionAwareComposer: View {
         }
         .focusable()
         .hidesSystemFocusRing()
-        .onKeyPress(.upArrow) {
-            guard mentionSearch.showPopup else { return .ignored }
-            mentionSearch.selectPrevious()
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard mentionSearch.showPopup else { return .ignored }
-            mentionSearch.selectNext()
-            return .handled
-        }
-        .onKeyPress(.return) {
-            guard mentionSearch.showPopup,
-                  let candidate = mentionSearch.selectedCandidate else { return .ignored }
-            selectCandidate(candidate)
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            guard mentionSearch.showPopup else { return .ignored }
-            mentionSearch.dismiss()
-            return .handled
-        }
+        // Mention keys are consumed by ComposerTextView (first responder).
     }
 
     // MARK: - Chips

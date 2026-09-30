@@ -103,6 +103,8 @@ enum EmptyChatCopy {
     static let composerFollowUp = "Ask for follow-up changes"
     /// While a turn is live, Send enqueues. Steer on a queued row injects now.
     static let composerQueue = "Keep typing to queue follow-up changes"
+    /// Visible on the composer when a draft exists but no model is selected.
+    static let selectModelFirst = "Select a model first"
     static let sendLabel = "Send"
     static let queueLabel = "Queue message"
     static let sendHelp = "Send message"
@@ -247,6 +249,10 @@ enum SwitchModeCardCopy {
     static var approve: String { ToolCallGrouping.switchModeApproveLabel }
     static var approveDescription: String { ToolCallGrouping.switchModeApproveDescription }
     static var stayInPlan: String { "Stay in Plan" }
+    /// First line of the implement prompt after Approve. File edits wait
+    /// in the composer — not a covering review sheet.
+    static let implementAfterApprove =
+        "Plan approved. Implement it now (Ask mode — file edits wait in the composer)."
 }
 
 /// Ask-user question. VibeCoder wording.
@@ -362,6 +368,18 @@ enum ComposerSendGate {
         guard hasDraft else { return false }
         if isRunning { return true }
         return hasModel
+    }
+}
+
+/// Composer Return. Shift inserts a newline; plain Return sends (C2).
+enum ComposerReturnKey {
+    enum Action: Equatable {
+        case send
+        case newline
+    }
+
+    static func action(shift: Bool) -> Action {
+        shift ? .newline : .send
     }
 }
 

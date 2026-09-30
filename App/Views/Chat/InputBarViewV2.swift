@@ -6,7 +6,8 @@
 //  on top, [+] attach + web toggle on bottom-left, model picker stub +
 //  send button on bottom-right.
 //
-//  TextEditor sized to wrap-count so idle is one line and long drafts grow.
+//  ComposerTextView sized to wrap-count so idle is one line and long drafts grow.
+//  Return sends; Shift+Return newline. AX set-value publishes the draft (C2).
 //
 
 import SwiftUI
@@ -32,6 +33,22 @@ struct InputBarViewV2: View {
     /// False until a model is selected. Send stays disabled; Return still
     /// calls `onSend` so ChatViewModel can set an honest status line.
     var hasSelectedModel: Bool = false
+    /// Mention popup (parent) consumes Return / arrows / Esc before send.
+    var consumeReturn: () -> Bool = { false }
+    var consumeMove: (Int) -> Bool = { _ in false }
+    var consumeEscape: () -> Bool = { false }
+
+    /// Live shell/MCP ask — takes over the prompt and replaces Send.
+    var pendingApproval: ShellApprovalPending? = nil
+    var queuedApprovalCount: Int = 0
+    var onApprovalDecide: (ShellApprovalSheetDecision) -> Void = { _ in }
+
+    /// Ask-mode apply_patch — composer row, not a covering sheet.
+    var pendingPatch: PatchReviewBatch? = nil
+    var queuedPatchCount: Int = 0
+    var onPatchApply: ([String: FilePatchDecision]) -> Void = { _ in }
+    var onPatchRejectAll: () -> Void = {}
+    var onPatchAlwaysAllowFolder: (([String: FilePatchDecision]) -> Void)? = nil
 
     // ── Context meter (BuildCode-style pill) ───────────────────
     /// Estimated tokens currently in context. nil = not measuring.
@@ -92,6 +109,8 @@ struct InputBarViewV2: View {
     @State private var contextHoverDismissTask: Task<Void, Never>? = nil
     /// Live editor width so wrap-count (not just Return) drives card height.
     @State private var editorWidth: CGFloat = 0
+    /// Per-file Accept/Reject while the composer owns patch review.
+    @State private var patchDecisions: [String: FilePatchDecision] = [:]
     @EnvironmentObject private var app: AppViewModel
     @FocusState private var focused: Bool
 
@@ -389,10 +408,6 @@ struct InputBarViewV2: View {
         return max(8, raw - 16)
     }
 
-    private var editorLineLimit: ClosedRange<Int> {
-        Theme.ChatLayout.inputEditorLineLimit(forLineCount: editorLineCount)
-    }
-
     private var editorHeight: CGFloat {
         Theme.ChatLayout.inputEditorHeight(forLineCount: editorLineCount)
     }
@@ -403,6 +418,68 @@ struct InputBarViewV2: View {
             hasModel: hasSelectedModel,
             isRunning: isRunning
         )
+    }
+
+    /// Return from the AppKit field: mention pin → slash accept → send.
+    /// Uses the live editor string so AX set-value then Return still fires
+    /// even if SwiftUI has not re-rendered `hasDraft` yet.
+    private func handleComposerReturn(_ editorText: String) {
+        if pendingApproval != nil {
+            onApprovalDecide(.once)
+            return
+        }
+        if pendingPatch != nil {
+            applyPatchFromKeyboard()
+            return
+        }
+        if text != editorText { text = editorText }
+        if consumeReturn() { return }
+        if showSlashMenu, acceptSlashHighlight() { return }
+        if !editorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            onSend()
+        }
+    }
+
+    private func handleComposerTab(_ shift: Bool) -> Bool {
+        switch ComposerTabKey.action(shift: shift, slashMenuVisible: showSlashMenu) {
+        case .acceptSlash:
+            return acceptSlashHighlight()
+        case .cycleMode:
+            app.cycleExecutionMode()
+            return true
+        case .ignore:
+            return false
+        }
+    }
+
+    private func handleComposerMove(_ direction: Int) -> Bool {
+        if consumeMove(direction) { return true }
+        if showSlashMenu {
+            if direction < 0 {
+                slashHighlightIndex = max(0, slashHighlightIndex - 1)
+            } else {
+                slashHighlightIndex = min(slashMatches.count - 1, slashHighlightIndex + 1)
+            }
+            return true
+        }
+        return navigateHistory(direction: direction) == .handled
+    }
+
+    private func handleComposerEscape() -> Bool {
+        if pendingApproval != nil {
+            onApprovalDecide(.deny)
+            return true
+        }
+        if pendingPatch != nil {
+            onPatchRejectAll()
+            return true
+        }
+        if consumeEscape() { return true }
+        if showSlashMenu {
+            text = ""
+            return true
+        }
+        return false
     }
 
     /// ZCode parity: navigate prompt history with ↑/↓ arrows.
@@ -456,163 +533,164 @@ struct InputBarViewV2: View {
         VStack(alignment: .leading, spacing: Theme.ChatLayout.inputStackSpacing) {
             ComposerQueueBar()
 
-            if showSlashMenu {
-                slashCommandMenu
-            }
+            if let pending = pendingApproval {
+                ShellApprovalComposerPanel(
+                    request: pending.request,
+                    originTag: pending.originTag,
+                    queuedCount: queuedApprovalCount
+                )
+            } else if let batch = pendingPatch {
+                PatchReviewComposerPanel(
+                    batch: batch,
+                    queuedCount: queuedPatchCount,
+                    decisions: $patchDecisions
+                )
+            } else {
+                if showSlashMenu {
+                    slashCommandMenu
+                }
 
-            // Exact height from wrap-count: idle is one line, long drafts grow.
-            // TextField(axis:) with lineLimit(1...1) will not wrap a long token.
-            ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(EmptyChatCopy.composerPlaceholder(
-                        isEmptyChat: isEmptyChat, isRunning: isRunning))
-                        .font(Theme.Typography.body(size: fontSize))
-                        .foregroundStyle(Theme.Palette.tertiary)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: $text)
-                    .font(Theme.Typography.body(size: fontSize))
-                    .foregroundStyle(Theme.Palette.primary)
-                    .scrollContentBackground(.hidden)
-                    .scrollDisabled(editorLineCount < Theme.ChatLayout.inputEditorMaxLines)
-                    .lineLimit(editorLineLimit)
-                    .frame(height: editorHeight, alignment: .topLeading)
-                    .focused($focused)
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: ComposerEditorWidthKey.self,
-                                value: geo.size.width
-                            )
-                        }
+                // Exact height from wrap-count: idle is one line, long drafts grow.
+                // TextField(axis:) with lineLimit(1...1) will not wrap a long token.
+                ZStack(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(EmptyChatCopy.composerPlaceholder(
+                            isEmptyChat: isEmptyChat, isRunning: isRunning))
+                            .font(Theme.Typography.body(size: fontSize))
+                            .foregroundStyle(Theme.Palette.tertiary)
+                            .allowsHitTesting(false)
+                    }
+                    ComposerTextView(
+                        text: $text,
+                        fontSize: fontSize,
+                        isFocused: focused,
+                        scrollingEnabled: editorLineCount >= Theme.ChatLayout.inputEditorMaxLines,
+                        onSubmit: handleComposerReturn,
+                        onTab: handleComposerTab,
+                        onMove: handleComposerMove,
+                        onEscape: handleComposerEscape
                     )
-            }
-            .onPreferenceChange(ComposerEditorWidthKey.self) { editorWidth = $0 }
-            .onKeyPress(.return) {
-                if NSEvent.modifierFlags.contains(.shift) {
-                    text += "\n"
-                    return .handled
+                        .font(Theme.Typography.body(size: fontSize))
+                        .foregroundStyle(Theme.Palette.primary)
+                        .frame(height: editorHeight, alignment: .topLeading)
+                        .focused($focused)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: ComposerEditorWidthKey.self,
+                                    value: geo.size.width
+                                )
+                            }
+                        )
                 }
-                // Tab-like accept for slash autocomplete when a row is highlighted.
-                if showSlashMenu, acceptSlashHighlight() {
-                    return .handled
-                }
-                // Return always tries when there is a draft so "no model"
-                // can surface an honest status even though Send is disabled.
-                if hasDraft { onSend() }
-                return .handled
-            }
-            .onKeyPress(keys: [.tab], phases: .down) { press in
-                let shift = press.modifiers.contains(.shift)
-                switch ComposerTabKey.action(shift: shift, slashMenuVisible: showSlashMenu) {
-                case .acceptSlash:
-                    return acceptSlashHighlight() ? .handled : .ignored
-                case .cycleMode:
-                    app.cycleExecutionMode()
-                    return .handled
-                case .ignore:
-                    return .ignored
-                }
-            }
-            .onKeyPress(.upArrow) {
-                if showSlashMenu {
-                    slashHighlightIndex = max(0, slashHighlightIndex - 1)
-                    return .handled
-                }
-                return navigateHistory(direction: -1)
-            }
-            .onKeyPress(.downArrow) {
-                if showSlashMenu {
-                    slashHighlightIndex = min(slashMatches.count - 1, slashHighlightIndex + 1)
-                    return .handled
-                }
-                return navigateHistory(direction: 1)
-            }
-            .onKeyPress(.escape) {
-                if showSlashMenu {
-                    // Dismiss slash draft — clear leading command token.
-                    text = ""
-                    return .handled
-                }
-                return .ignored
-            }
-            .onChange(of: text) { _, newValue in
-                if !SlashCommandService.isSlashDraft(newValue) {
-                    slashHighlightIndex = 0
-                } else {
-                    // Keep highlight in range when filter shrinks.
-                    let count = SlashCommandService.matchingCommands(
-                        draft: newValue,
-                        limit: 10,
-                        projectRoot: app.openedProject?.url
-                    ).count
-                    if slashHighlightIndex >= count {
-                        slashHighlightIndex = max(0, count - 1)
+                .onPreferenceChange(ComposerEditorWidthKey.self) { editorWidth = $0 }
+                .onChange(of: text) { _, newValue in
+                    if !SlashCommandService.isSlashDraft(newValue) {
+                        slashHighlightIndex = 0
+                    } else {
+                        // Keep highlight in range when filter shrinks.
+                        let count = SlashCommandService.matchingCommands(
+                            draft: newValue,
+                            limit: 10,
+                            projectRoot: app.openedProject?.url
+                        ).count
+                        if slashHighlightIndex >= count {
+                            slashHighlightIndex = max(0, count - 1)
+                        }
                     }
                 }
             }
 
             // Toolbar — all VibeCoder controls preserved, BuildCode spacing.
             HStack(alignment: .center, spacing: 8) {
-                // Attach
-                Button { presentFilePicker() } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.Palette.secondary)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Attach files, images, or folders (or drop them on the card). Images are sent to vision models.")
-
-                // Primary: execution mode
-                ExecutionModeChip(
-                    mode: Binding(
-                        get: { app.executionMode },
-                        set: { app.executionMode = $0 }
-                    ),
-                    isRunning: isRunning
-                )
-
-                // Secondary: web search (labels only when active).
-                WebSearchToggle(on: webSearchBinding)
-
-                // Chat vs Agent — chat = no harness, web + read only.
-                ChatAgentModeToggle(chatMode: chatModeBinding)
-
-                if showContextMeter {
-                    contextMeterPill
-                    compressHistoryButton
-                }
-
-                Spacer(minLength: 8)
-
-                // Brain chip: Off / Low / Medium / High / Max when the
-                // active model is a known reasoning family (scanner).
-                ThinkingEffortPicker(
-                    capability: thinkingCapability,
-                    effort: $thinkingEffort,
-                    isRunning: isRunning
-                )
-                .disabled(isRunning)
-                .layoutPriority(1)
-
-                if app.twoModelEnabled, app.executingRole() != nil {
-                    twoModelIndicator
+                if let pending = pendingApproval {
+                    ShellApprovalDecisionRow(
+                        request: pending.request,
+                        onDecide: onApprovalDecide,
+                        isRunning: isRunning,
+                        onStop: onCancel
+                    )
+                } else if pendingPatch != nil {
+                    PatchReviewDecisionRow(
+                        decisions: patchDecisions,
+                        onApply: onPatchApply,
+                        onRejectAll: onPatchRejectAll,
+                        onAlwaysAllowFolder: onPatchAlwaysAllowFolder,
+                        onAcceptAll: acceptAllPatchFiles,
+                        onKeyboardApply: applyPatchFromKeyboard,
+                        isRunning: isRunning,
+                        onStop: onCancel
+                    )
                 } else {
-                    ModelPickerButton(selectedModelID: modelIDBinding)
-                }
+                    // Attach
+                    Button { presentFilePicker() } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.Palette.secondary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Attach files, images, or folders (or drop them on the card). Images are sent to vision models.")
 
-                // BuildCode-style: Send morphs into Stop while a turn is live.
-                SendStopButton(
-                    isRunning: isRunning,
-                    canSend: canSend,
-                    onSend: onSend,
-                    onStop: onCancel,
-                    disabledReason: hasDraft && !hasSelectedModel && !isRunning
-                        ? "Select a model first"
-                        : nil
-                )
+                    // Primary: execution mode
+                    ExecutionModeChip(
+                        mode: Binding(
+                            get: { app.executionMode },
+                            set: { app.executionMode = $0 }
+                        ),
+                        isRunning: isRunning
+                    )
+
+                    // Secondary: web search (labels only when active).
+                    WebSearchToggle(on: webSearchBinding)
+
+                    // Chat vs Agent — chat = no harness, web + read only.
+                    ChatAgentModeToggle(chatMode: chatModeBinding)
+
+                    if showContextMeter {
+                        contextMeterPill
+                        compressHistoryButton
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if hasDraft && !hasSelectedModel && !isRunning {
+                        Text(EmptyChatCopy.selectModelFirst)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.Palette.secondary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("composer-no-model")
+                            .accessibilityLabel(EmptyChatCopy.selectModelFirst)
+                    }
+
+                    // Brain chip: Off / Low / Medium / High / Max when the
+                    // active model is a known reasoning family (scanner).
+                    ThinkingEffortPicker(
+                        capability: thinkingCapability,
+                        effort: $thinkingEffort,
+                        isRunning: isRunning
+                    )
+                    .disabled(isRunning)
+                    .layoutPriority(1)
+
+                    if app.twoModelEnabled, app.executingRole() != nil {
+                        twoModelIndicator
+                    } else {
+                        ModelPickerButton(selectedModelID: modelIDBinding)
+                    }
+
+                    // BuildCode-style: Send morphs into Stop while a turn is live.
+                    SendStopButton(
+                        isRunning: isRunning,
+                        canSend: canSend,
+                        onSend: onSend,
+                        onStop: onCancel,
+                        disabledReason: hasDraft && !hasSelectedModel && !isRunning
+                            ? EmptyChatCopy.selectModelFirst
+                            : nil
+                    )
+                }
             }
         }
         .padding(.horizontal, horizontalInset)
@@ -657,7 +735,40 @@ struct InputBarViewV2: View {
         // Lift the whole composer above the transcript while the context
         // hover card is open so the upward popup paints over chat content.
         .zIndex(showContextHoverCard ? 80 : 0)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            seedPatchDecisions()
+        }
+        .onChange(of: pendingPatch?.id) { _, _ in
+            seedPatchDecisions()
+        }
+    }
+
+    private func seedPatchDecisions() {
+        var next: [String: FilePatchDecision] = [:]
+        if let batch = pendingPatch {
+            for preview in batch.previews {
+                next[preview.path] = .pending
+            }
+        }
+        patchDecisions = next
+    }
+
+    private func acceptAllPatchFiles() {
+        var next = patchDecisions
+        for key in next.keys { next[key] = .accepted }
+        if next.isEmpty, let batch = pendingPatch {
+            for preview in batch.previews { next[preview.path] = .accepted }
+        }
+        patchDecisions = next
+    }
+
+    /// Return = Apply if anything is accepted, else Accept all then Apply.
+    private func applyPatchFromKeyboard() {
+        if !patchDecisions.values.contains(.accepted) {
+            acceptAllPatchFiles()
+        }
+        onPatchApply(patchDecisions)
     }
 
     // MARK: - Slash command autocomplete
@@ -910,6 +1021,7 @@ private struct SendStopButton: View {
                     }
                     .buttonStyle(.plain)
                     .help(EmptyChatCopy.queueHelp)
+                    .accessibilityIdentifier("composer-send")
                     .accessibilityLabel(EmptyChatCopy.queueLabel)
                 }
             }
@@ -931,6 +1043,7 @@ private struct SendStopButton: View {
             .buttonStyle(.plain)
             .disabled(!canSend)
             .help(canSend ? EmptyChatCopy.sendHelp : (disabledReason ?? EmptyChatCopy.sendHelp))
+            .accessibilityIdentifier("composer-send")
             .accessibilityLabel(
                 canSend
                     ? EmptyChatCopy.sendLabel

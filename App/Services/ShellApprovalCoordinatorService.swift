@@ -44,6 +44,9 @@ final class ShellApprovalCoordinatorService: ObservableObject {
     /// Non-nil while a tool turn is suspended waiting on Once/Always/Never.
     @Published var pending: ShellApprovalPending?
 
+    /// Asks waiting behind `pending` (FIFO). Drives the composer "n of N" chip.
+    @Published private(set) var queuedCount: Int = 0
+
     /// In-memory session grants (app-run lifetime). Host should bind
     /// `activeConversationID` and call `clearConversation` on delete.
     let sessionGrants: SessionGrantStore
@@ -78,6 +81,7 @@ final class ShellApprovalCoordinatorService: ObservableObject {
         if pending != nil {
             return await withCheckedContinuation { (cont: CheckedContinuation<ShellApprovalDecision, Never>) in
                 self.queue.append((request, cont))
+                self.queuedCount = self.queue.count
             }
         }
         return await withCheckedContinuation { (cont: CheckedContinuation<ShellApprovalDecision, Never>) in
@@ -145,6 +149,7 @@ final class ShellApprovalCoordinatorService: ObservableObject {
         }
         let remaining = queue
         queue.removeAll()
+        queuedCount = 0
         for (_, cont) in remaining {
             cont.resume(returning: .deny)
         }
@@ -216,6 +221,7 @@ final class ShellApprovalCoordinatorService: ObservableObject {
     private func presentNextFromQueue() {
         while !queue.isEmpty {
             let next = queue.removeFirst()
+            queuedCount = queue.count
             if sessionAllows(next.0) {
                 next.1.resume(returning: .once)
                 continue
@@ -223,5 +229,6 @@ final class ShellApprovalCoordinatorService: ObservableObject {
             present(next.0, continuation: next.1)
             return
         }
+        queuedCount = 0
     }
 }

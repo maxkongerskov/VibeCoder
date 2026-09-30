@@ -49,6 +49,13 @@ final class PlanAskUserCardCopyTests: XCTestCase {
 
         XCTAssertFalse(SwitchModeCardCopy.approve.localizedCaseInsensitiveContains("zcode"))
         XCTAssertFalse(SwitchModeCardCopy.verb(running).localizedCaseInsensitiveContains("electron"))
+        XCTAssertEqual(
+            SwitchModeCardCopy.implementAfterApprove,
+            "Plan approved. Implement it now (Ask mode — file edits wait in the composer)."
+        )
+        XCTAssertFalse(
+            SwitchModeCardCopy.implementAfterApprove.localizedCaseInsensitiveContains("review sheet")
+        )
     }
 
     func testAskUserCopyIsAskingThenAskedWithContinueAndSubmit() {

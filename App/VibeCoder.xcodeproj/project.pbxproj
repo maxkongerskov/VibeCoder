@@ -128,6 +128,14 @@
 		903D33504F03F8ED58B43A0B /* ContextBreakdownSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 911C4EDE91CE5FE88B9A292A /* ContextBreakdownSheet.swift */; };
 		91A167DDBEDAB17FCD166DAA /* TaskGroupStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18B6ACFC65A20CD0501C756C /* TaskGroupStore.swift */; };
 		922071497B657369EC5E57B4 /* ComposerQueueBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9313301164C9823E7D1DA501 /* ComposerQueueBar.swift */; };
+		C0DE501D7E47F1E1D0000002 /* ComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE501D7E47F1E1D0000001 /* ComposerTextView.swift */; };
+		C0DE501D7E47F1E1D0000004 /* ComposerSendUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE501D7E47F1E1D0000003 /* ComposerSendUITests.swift */; };
+		C0DE502A7E47F1E1D0000002 /* ShellApprovalCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE502A7E47F1E1D0000001 /* ShellApprovalCopy.swift */; };
+		C0DE502A7E47F1E1D0000004 /* ShellApprovalInThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE502A7E47F1E1D0000003 /* ShellApprovalInThread.swift */; };
+		C0DE502A7E47F1E1D0000006 /* ShellApprovalInThreadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE502A7E47F1E1D0000005 /* ShellApprovalInThreadTests.swift */; };
+		C0DE503A7E47F1E1D0000002 /* PatchReviewCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE503A7E47F1E1D0000001 /* PatchReviewCopy.swift */; };
+		C0DE503A7E47F1E1D0000004 /* PatchReviewInThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE503A7E47F1E1D0000003 /* PatchReviewInThread.swift */; };
+		C0DE503A7E47F1E1D0000006 /* PatchReviewInThreadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE503A7E47F1E1D0000005 /* PatchReviewInThreadTests.swift */; };
 		922CCF8B8443B2CD1FCC49B3 /* ShellApprovalSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 806A38F69484DB2FF5E9C0E6 /* ShellApprovalSheet.swift */; };
 		924D2F5AA92E071D33FA1A24 /* StatusCapsuleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA45A1DF2A9E86ABF999DC3E /* StatusCapsuleView.swift */; };
 		9469CE14B47F8E205116FEC5 /* FindInTaskOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E720F65AB04ACD4711984FE /* FindInTaskOverlay.swift */; };
@@ -346,6 +354,14 @@
 		8EAB7954D71E3FE22D1FD41E /* CodeSessionBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSessionBuilder.swift; sourceTree = "<group>"; };
 		911C4EDE91CE5FE88B9A292A /* ContextBreakdownSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextBreakdownSheet.swift; sourceTree = "<group>"; };
 		9313301164C9823E7D1DA501 /* ComposerQueueBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerQueueBar.swift; sourceTree = "<group>"; };
+		C0DE501D7E47F1E1D0000001 /* ComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerTextView.swift; sourceTree = "<group>"; };
+		C0DE501D7E47F1E1D0000003 /* ComposerSendUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerSendUITests.swift; sourceTree = "<group>"; };
+		C0DE502A7E47F1E1D0000001 /* ShellApprovalCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellApprovalCopy.swift; sourceTree = "<group>"; };
+		C0DE502A7E47F1E1D0000003 /* ShellApprovalInThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellApprovalInThread.swift; sourceTree = "<group>"; };
+		C0DE502A7E47F1E1D0000005 /* ShellApprovalInThreadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellApprovalInThreadTests.swift; sourceTree = "<group>"; };
+		C0DE503A7E47F1E1D0000001 /* PatchReviewCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatchReviewCopy.swift; sourceTree = "<group>"; };
+		C0DE503A7E47F1E1D0000003 /* PatchReviewInThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatchReviewInThread.swift; sourceTree = "<group>"; };
+		C0DE503A7E47F1E1D0000005 /* PatchReviewInThreadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatchReviewInThreadTests.swift; sourceTree = "<group>"; };
 		9540A63D7D27FD028F0074EB /* ClusterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClusterView.swift; sourceTree = "<group>"; };
 		96B570E8E923BD6276AA7A86 /* InputBarViewV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputBarViewV2.swift; sourceTree = "<group>"; };
 		96FA49302478A4CBAC529083 /* PatchReviewSheetV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatchReviewSheetV2.swift; sourceTree = "<group>"; };
@@ -537,6 +553,7 @@
 				1D5148BE5F344A2BF9B01214 /* ChatTitleDropdown.swift */,
 				50F61396BC0482D86B246A0A /* CodeBlockView.swift */,
 				9313301164C9823E7D1DA501 /* ComposerQueueBar.swift */,
+				C0DE501D7E47F1E1D0000001 /* ComposerTextView.swift */,
 				911C4EDE91CE5FE88B9A292A /* ContextBreakdownSheet.swift */,
 				1449D37677A8A7742647D730 /* DirectoryListingTableView.swift */,
 				B5EB32A2F93D1E7021FC930B /* ExecutionModeChip.swift */,
@@ -552,6 +569,7 @@
 				8CCB15190566C3771F320A23 /* NewTaskLandingViewV2.swift */,
 				75293DD122CDE318438A0FB4 /* PatchPreviewAdapter.swift */,
 				96FA49302478A4CBAC529083 /* PatchReviewSheetV2.swift */,
+				C0DE503A7E47F1E1D0000003 /* PatchReviewInThread.swift */,
 				10974E60D98FF052379A1C0F /* PendingAssistantBubble.swift */,
 				FA409E0548725C13CA44BD3B /* PermissionsSheetView.swift */,
 				8BBC71CBF1E9C723B19BF316 /* PlanCardView.swift */,
@@ -560,6 +578,7 @@
 				E4E58FC5AE3D64749C6435AA /* ReasoningBlockView.swift */,
 				CD8647FD95617CD4F8EBD4BB /* RenameConversationSheet.swift */,
 				806A38F69484DB2FF5E9C0E6 /* ShellApprovalSheet.swift */,
+				C0DE502A7E47F1E1D0000003 /* ShellApprovalInThread.swift */,
 				BA45A1DF2A9E86ABF999DC3E /* StatusCapsuleView.swift */,
 				2F4877B5F6E85C8CBCE186C6 /* StickyPlannerView.swift */,
 				2C4ED287649C235BA95C35D6 /* ThinkingEffortPicker.swift */,
@@ -693,6 +712,7 @@
 				EEDBB123C5164ACA1E459504 /* BuiltinToolCatalogTests.swift */,
 				D5AA8471EA6F1E9E1D8ED724 /* ChatLayoutContentWidthTests.swift */,
 				E4B7C9A1D2038F5E6A1B2C3D /* ComposerInputCardHeightTests.swift */,
+				C0DE501D7E47F1E1D0000003 /* ComposerSendUITests.swift */,
 				8A40733269E59D04121DB45C /* ChatPromptHooksTests.swift */,
 				B058B03B66A0B2440FE3E389 /* ChatStatusSurfacesTests.swift */,
 				0B5A2703BC2E861852C0031B /* ChatViewModelContextBudgetTests.swift */,
@@ -718,6 +738,7 @@
 				C7FCCAFA6C0D5731F0FE59B2 /* MenuChromeUITests.swift */,
 				A98435C54ACB4CCF89C84C09 /* NotificationServiceKindTests.swift */,
 				35CE692FD9B025642F524A4D /* PatchReviewApplyMappingTests.swift */,
+				C0DE503A7E47F1E1D0000005 /* PatchReviewInThreadTests.swift */,
 				DC555D56288F2F157D7EB8F9 /* PlanApprovalCoordinatorTests.swift */,
 				BE427D6185C4DDD69CD8CBFD /* PlanApprovalFlowTests.swift */,
 				FD4AA768CDE8C9B631E3B616 /* PlanAskUserCardCopyTests.swift */,
@@ -726,6 +747,7 @@
 				52EE6B4603E81AE25A2CBECE /* SettingsDiscoverabilityCopyTests.swift */,
 				EF419887240A1B2E63574DC2 /* SettingsManagersUITests.swift */,
 				472EECF6C2A1852975D313D0 /* ShellApprovalCoordinatorServiceTests.swift */,
+				C0DE502A7E47F1E1D0000005 /* ShellApprovalInThreadTests.swift */,
 				6DA504C7309DE22124E922D7 /* SidebarArchiveUITests.swift */,
 				CC8C353E0653A7318F65C4CA /* SidebarGroupsUITests.swift */,
 				34F1164D4CA2EB0B1F4079F9 /* SidebarSearchUITests.swift */,
@@ -781,6 +803,8 @@
 				48966943BD43D135D41F0DF9 /* GrantManagerFormatting.swift */,
 				7937C0A7574EEEAFC6A09BAB /* ProjectFileTreeBuilder.swift */,
 				1E344D3B02B75FCC84E4700C /* SettingsDiscoverabilityCopy.swift */,
+				C0DE502A7E47F1E1D0000001 /* ShellApprovalCopy.swift */,
+				C0DE503A7E47F1E1D0000001 /* PatchReviewCopy.swift */,
 				208959EF78CD19C697392944 /* SettingsManagersSupport.swift */,
 				F4A0E7F9BABE2D8A1E1B4B63 /* SlashCommandService.swift */,
 				1D598A05C90374C0A240E53F /* StepperRailSpec.swift */,
@@ -1000,6 +1024,7 @@
 				6E171E53EB1A4CC7756E71BE /* CommandPaletteView.swift in Sources */,
 				817D3BE146E028DC4BEA908D /* CommandsSettingsView.swift in Sources */,
 				922071497B657369EC5E57B4 /* ComposerQueueBar.swift in Sources */,
+				C0DE501D7E47F1E1D0000002 /* ComposerTextView.swift in Sources */,
 				6AB1ADE16D78CA3D54D1970D /* ComputerUseCopy.swift in Sources */,
 				5215C9FA43938A59C65F106A /* ConnectionSettingsView.swift in Sources */,
 				903D33504F03F8ED58B43A0B /* ContextBreakdownSheet.swift in Sources */,
@@ -1078,6 +1103,10 @@
 				EF9574E0F051657030E2B05A /* SettingsViewV2.swift in Sources */,
 				CE88CB6B1F3A88C3244E8EC5 /* ShellApprovalCoordinatorService.swift in Sources */,
 				922CCF8B8443B2CD1FCC49B3 /* ShellApprovalSheet.swift in Sources */,
+				C0DE502A7E47F1E1D0000002 /* ShellApprovalCopy.swift in Sources */,
+				C0DE502A7E47F1E1D0000004 /* ShellApprovalInThread.swift in Sources */,
+				C0DE503A7E47F1E1D0000002 /* PatchReviewCopy.swift in Sources */,
+				C0DE503A7E47F1E1D0000004 /* PatchReviewInThread.swift in Sources */,
 				A51368EB996E93C7DDE50EE4 /* ShimmerText.swift in Sources */,
 				359463AB5F700EFC54ABA251 /* SidebarShell.swift in Sources */,
 				492DD1FA42B3007BD376F305 /* SkillsSettingsView.swift in Sources */,
@@ -1130,6 +1159,7 @@
 				238352DE2C8C15730D397DDF /* BuiltinToolCatalogTests.swift in Sources */,
 				1E1DB1E43A58F25724EB78B6 /* ChatLayoutContentWidthTests.swift in Sources */,
 				F5C8D0B2E314906F7B2C3D4E /* ComposerInputCardHeightTests.swift in Sources */,
+				C0DE501D7E47F1E1D0000004 /* ComposerSendUITests.swift in Sources */,
 				96A9A4B04D815C8887B0C94C /* ChatPromptHooksTests.swift in Sources */,
 				E63437F18815A62D741555BC /* ChatStatusSurfacesTests.swift in Sources */,
 				9E6D2DDD6B9B346F5338B6A1 /* ChatViewModelContextBudgetTests.swift in Sources */,
@@ -1155,6 +1185,7 @@
 				F45032B53A17571AABFD510C /* MenuChromeUITests.swift in Sources */,
 				C563CCCFDE1B03AA8F00D41E /* NotificationServiceKindTests.swift in Sources */,
 				F096908E100F009A1599C0C1 /* PatchReviewApplyMappingTests.swift in Sources */,
+				C0DE503A7E47F1E1D0000006 /* PatchReviewInThreadTests.swift in Sources */,
 				D998812610333772E43D80B4 /* PlanApprovalCoordinatorTests.swift in Sources */,
 				AA71582C1525A62A84B7FA03 /* PlanApprovalFlowTests.swift in Sources */,
 				525C36BD4C2393C3EB88428C /* PlanAskUserCardCopyTests.swift in Sources */,
@@ -1163,6 +1194,7 @@
 				31864D1AE001B567E65DDCE3 /* SettingsDiscoverabilityCopyTests.swift in Sources */,
 				1247E60F179BA7A4F57E8061 /* SettingsManagersUITests.swift in Sources */,
 				FF36EE08CD9AEC04A7EE0538 /* ShellApprovalCoordinatorServiceTests.swift in Sources */,
+				C0DE502A7E47F1E1D0000006 /* ShellApprovalInThreadTests.swift in Sources */,
 				2A1D24107905A8160F09DAD1 /* SidebarArchiveUITests.swift in Sources */,
 				C4AD75D77DECBD29480F4BCE /* SidebarGroupsUITests.swift in Sources */,
 				358A6B8FAE3F81E53108AC09 /* SidebarSearchUITests.swift in Sources */,

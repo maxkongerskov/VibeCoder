@@ -26,7 +26,7 @@ The principles that fall out:
 - **One affordance per action.** No button that does three things. Composer chips are single-purpose.
 - **The model is the product.** Chrome (sidebar, settings, palette) gets out of the way during chat. Conversation typography is the centerpiece.
 - **Hierarchical, never flat.** Every screen has primary / secondary / tertiary information.
-- **Errors are conversation, not interruption.** Recoverable issues are dismissable banners or activity **Failed** rows. Approval sheets are the exception (fail-closed).
+- **Errors are conversation, not interruption.** Recoverable issues are dismissable banners or activity **Failed** rows. Shell / patch decisions stay in the thread (fail-closed). Worktree merge/discard is the remaining sheet.
 - **Keyboard is first-class.** File → New conversation (⌘N), Settings (⌘,), Command Palette (⌘K), Stop (⌘.), Esc dismisses sheets / stops generation.
 - **Local-model-first.** First-run lands on the main window. Empty chat is a model-connect hero (loopback detect + **Open Connection settings**), not a download wizard and not a license gate.
 
@@ -117,7 +117,7 @@ Tokens below map 1:1 to `Theme.Palette`. Names keep the design-token convention;
 | `semantic.*` / `violet` | same fixed RGB as light (not dynamic) |
 | `subagent` | `#73ADF2` |
 
-**Diff tokens** (chat edit cards, worktree, patch sheet): `diffAdd` `#6BCB8D`, `diffRemove` `#E07A7A`, fills @ 14% (`diffAddBg` / `diffRemoveBg`). Body text variants `#B8E6C8` / `#E8B0B0`.
+**Diff tokens** (chat edit cards, worktree, in-thread patch review): `diffAdd` `#6BCB8D`, `diffRemove` `#E07A7A`, fills @ 14% (`diffAddBg` / `diffRemoveBg`). Body text variants `#B8E6C8` / `#E8B0B0`.
 
 `sendAccent` is the same orange as `accent`. Sampled from ZCode Full-access / send; Azure `#2563EB` and Cobalt/Ember are **retired**. Activity: verb = accent, status = secondary. Reasoning rail: accent @ 55% (live @ 85%).
 
@@ -259,7 +259,7 @@ Path (12.5 mono) · status / **Undone** · `+N` `−M` · chevron. Expand → `C
 
 ### 3.8 PatchFile
 
-Per-**file** decision row in the Review patch sheet. Hunks are display-only.
+Per-**file** decision row in the in-thread patch composer. Hunks are display-only.
 
 - File header: chevron, `doc.text`, mono path, hunk-count capsule, **Reject** / **Accept** (toggle back to pending).
 - 3 pt leading bar: divider / success / error by decision.
@@ -311,15 +311,19 @@ Composer send is the circular icon, **not** a labeled “Send ↑”. Settings C
 - Context menu: Move to project · Pin/Unpin · Rename · Archive · Delete · Move down.
 - Rename is an inline `TextField` (Return commit, Esc cancel, blur commit).
 
-### 3.12 QuestionCard + approval sheet
+### 3.12 QuestionCard + in-thread approval
 
 `ask_user` is an inline card **above the composer** (not an alert): 16 pt question, option capsules, **Type your answer…** / **Or type a custom answer…**, queue badge **N more question(s) waiting**.
 
-`ShellApprovalSheet` titles: **Allow shell command?** / **Dangerous command** / **Allow MCP tool?** / **Allow subagent?** / **Allow {tool}?** Reason + mono detail. **Once** / **Always** · **Never** / **Deny**. Dangerous: Always/Never disabled — **Dangerous commands are never remembered — Always acts as Once.** Esc/dismiss → deny + drain.
+Shell / MCP / executes `.ask` is **not a covering sheet**. `approvalRequested` inserts a transcript receipt (**VibeCoder wants to run a command** + scrolling mono detail, never truncated). The composer prompt is replaced by the same command strip; Send becomes **Allow** / **Deny** / **Always** (quieter **Allow for this session** / **Never**). Dangerous: Always/Never/Session hidden — **Dangerous commands are never remembered — Always acts as Once.** Esc → deny + drain. After `approvalSettled` the receipt fades (opacity 0.7) with **Allowed** / **Denied** / **Always allowed** / **Never allowed**. Same `ShellApprovalCoordinatorService` — no second path.
 
-**Wave U1:** **Allow for session** (`SessionGrantStore`); Tab/arrows + Enter; prefix chips; subagent origin line. Existing four buttons and dangerous rules stay.
+Ask-mode `apply_patch` is the same family: **VibeCoder wants to apply a patch**, scrolling unified diff (never truncated), per-file **Accept** / **Reject**, Send becomes **Apply** / **Reject all** (quieter **Accept all** / **Always allow folder**). Esc → reject all + drain. After resolve the receipt fades with **Applied** / **Rejected** / **Always allowed folder**. Same `PatchReviewCoordinator` — no second path, no covering sheet. Worktree **Merge** / **Discard** stays a user-driven sheet.
 
-Sources: `App/Views/Chat/InputBarViewV2.swift`, `MessageBubbleViewV2.swift`, `ZCodeActivityLineView.swift`, `InlineEditCardView.swift`, `CodeBlockView.swift`, `PatchReviewSheetV2.swift`, `QuestionCardView.swift`, `ShellApprovalSheet.swift`, `App/Views/Sidebar/ZCodeSidebar.swift`
+Schedule create/update/delete is the same `ShellApprovalCoordinator` confirm-card family (not a second path): **VibeCoder wants to schedule a task** (update / delete similarly), scrolling full schedule block (name, frequency, time, prompt, id — prompt never truncated), Allow / Deny only. Receipt fades **Scheduled** / **Schedule updated** / **Schedule deleted**. `cron_list` is not a card. Confirm-card waits in Ask, Auto, and Full.
+
+**Wave U1 grants stay:** **Allow for this session** (`SessionGrantStore`); Tab/arrows + Enter; prefix chips; subagent origin line.
+
+Sources: `App/Views/Chat/InputBarViewV2.swift`, `MessageBubbleViewV2.swift`, `ZCodeActivityLineView.swift`, `InlineEditCardView.swift`, `CodeBlockView.swift`, `PatchReviewInThread.swift`, `QuestionCardView.swift`, `ShellApprovalInThread.swift`, `App/Views/Sidebar/ZCodeSidebar.swift`
 
 ---
 
@@ -370,7 +374,7 @@ Single `NavigationSplitView` (sidebar + detail). No inspector column. No width-b
 
 New Task / ⌘N / toolbar immediately create + select a conversation. After store load, a first task is seeded if Recents is empty so first-run is the connect-hero, not `NewTaskLandingViewV2`.
 
-**Chat surface:** slim title + chevron → Rename, Duplicate, Export/Copy as Markdown, Isolate work in git worktree / Review worktree… / Edit main tree…, Delete. **Edit main tree…** persists worktree opt-out (later sends stay on the main checkout); it does not discard the disk worktree — Merge/Discard stay on the review sheet. A **Worktree** chip (when isolated) or **Isolate in worktree** (when a folder is bound) sits on the title row so merge/review is not header-menu-only. LAN / phone QR remote control is off — not in the title menu. No header model/project/Safe pills. Transcript + composer share `contentWidth` (320–1040, gutters 24–96). Live turn: **Working for Ns** / **Worked for Ns** (seconds, then whole minutes) → orch caption → `ReasoningBlockView` (**Thinking · Ns** / **Thought for Ns** / **Thought**) → activity / edit cards → answer. Plan is a **floating** 200–320 card (`StickyPlannerView`): STEPS/COMPLETE + todos; idle Plan + todos show **Review checklist, then Approve to implement (Ask mode) or Stay in Plan.** · **Stay in Plan** / **Approve & Run**. `ask_user` sits above the composer; patch / approval / worktree are sheets.
+**Chat surface:** slim title + chevron → Rename, Duplicate, Export/Copy as Markdown, Isolate work in git worktree / Review worktree… / Edit main tree…, Delete. **Edit main tree…** persists worktree opt-out (later sends stay on the main checkout); it does not discard the disk worktree — Merge/Discard stay on the review sheet. A **Worktree** chip (when isolated) or **Isolate in worktree** (when a folder is bound) sits on the title row so merge/review is not header-menu-only. LAN / phone QR remote control is off — not in the title menu. No header model/project/Safe pills. Transcript + composer share `contentWidth` (320–1040, gutters 24–96). Live turn: **Working for Ns** / **Worked for Ns** (seconds, then whole minutes) → orch caption → `ReasoningBlockView` (**Thinking · Ns** / **Thought for Ns** / **Thought**) → activity / edit cards → answer. Plan is a **floating** 200–320 card (`StickyPlannerView`): STEPS/COMPLETE + todos; idle Plan + todos show **Review checklist, then Approve to implement (Ask mode) or Stay in Plan.** · **Stay in Plan** / **Approve & Run**. `ask_user` sits above the composer; shell approval and Ask-mode patch review are composer rows + faded transcript receipts; worktree Merge/Discard stays a sheet. Composer with a draft and no model shows **Select a model first** next to Send (Send stays disabled — it does not pretend).
 
 ### 4.3 Settings sheet
 
@@ -402,25 +406,26 @@ Modal sheet on `RootView` (⌘,, sidebar **Settings**, palette, `/settings`). **
 
 Retired 5-tab set: General / Connection / Models (load+inference) / Privacy & License / About.
 
-### 4.4 Patch Review Sheet
+### 4.4 In-thread patch review
 
-Trigger: Ask mode (`ExecutionMode.build`) + `apply_patch` → `PatchReviewCoordinator.pendingBatch`. Esc / dismiss = reject all (fail-closed).
+Trigger: Ask mode (`ExecutionMode.build`) + `apply_patch` → `PatchReviewCoordinator.pendingBatch`. Composer takes over; Esc / Stop = reject all (fail-closed). Not a covering sheet.
 
 ```
-┌ Review patch                          [Reject all] [Accept all] ┐
-│  N files · M hunks (read-only) · K of N files decided           │
+┌ Pending · VibeCoder wants to apply a patch              N files ┐
+│  Hunks are read-only — accept or reject each file               │
 │  ▾  Sources/…/ReadFile.swift          1 hunk   [Reject][Accept] │
 │     @@ -42,7 +42,7 @@                                           │
 │     − do { data = try Data(contentsOf: url) }                   │
 │     + do { data = try Data(contentsOf: url, options: .mapped) } │
-│                         [Cancel]  [Always allow folder] [Apply selected] │
+│          [Accept all] [Always allow folder] [Reject all] [Apply]│
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-- min **760 × 540** (not 880 × 640).
-- Status: `N files · M hunks (read-only) · K of N files decided`.
-- Footer: **Cancel** · **Always allow folder** (optional, `RememberedGrants`) · **Apply selected** (disabled if 0 accepted) · “N files will be applied”.
-- **Decision (locked):** file-level only. Per-hunk Y/N, ⌘A/⌘R, ←/→ hunk step **removed** because apply is per file.
+- Diff scrolls inside the composer (cap ~280 pt); paths and hunks are never truncated.
+- Footer: quieter **Accept all** / **Always allow folder** · **Reject all** · **Apply** (disabled if 0 accepted). Return = Apply, or Accept all then Apply if nothing is accepted yet.
+- After resolve, a transcript receipt fades (opacity 0.7): **Applied** / **Rejected** / **Always allowed folder**.
+- **Decision (locked):** file-level only. Per-hunk Y/N **removed** because apply is per file.
+- Debug **⌘⇧P** takes over the composer via `PatchReviewCoordinator.presentDebugSample()` / `pendingBatch`. `RootView` does not mount `PatchReviewSheetV2`.
 
 ### 4.5 Worktree Review Sheet
 
@@ -564,7 +569,7 @@ Projects → **New Project** (scratch or existing) or task menu **Move to projec
 
 ### 6.3 Worktree + patch review
 
-Title menu → **Isolate work in git worktree**. In **Ask** mode, `apply_patch` opens **Review patch** (file Accept/Reject → **Apply selected**). Toggle worktree off → **Worktree review** (**Continue** / **Discard** / **Merge into main**). Plan never opens the sheet; Auto / Full apply without it.
+Title menu → **Isolate work in git worktree**. In **Ask** mode, `apply_patch` takes over the composer (**VibeCoder wants to apply a patch** → **Apply** / **Reject all**). Toggle worktree off → **Worktree review** sheet (**Continue** / **Discard** / **Merge into main**). Plan never opens patch review; Auto / Full apply without it.
 
 ### 6.4 Settings: backend + sampling
 
@@ -664,7 +669,7 @@ Two-column only. The window chrome does **not** grow a third column and does **n
 | Chat column | `contentWidth = min(1040, pane − 2×gutter)`; gutter = clamp(6% pane, 24, 96); floor 320 when it fits |
 | User pill | wrap at 560, independent of column |
 | Settings sheet | 920–1100 × 620–820 |
-| Patch sheet | min 760 × 540 |
+| Composer patch row | diff cap ~280 pt (not a covering sheet) |
 | Worktree sheet | 720 × 600 |
 | Palette | 520 wide, list max 320 tall |
 | Plan overlay | 200–320, tracks column |
@@ -697,6 +702,9 @@ Once §1, §2.3, and §3 match the running app, the rest is execution.
 | 2026-06-02 | §4.1, §4.7 | Removed “recommended for your Mac” framing | Voice / support burden |
 | 2026-06-02 | §2.3 | Azure → Cobalt (`#3385F2`) + Ember send (`#E75D3C`) + extra semantics | DEV PLAN palette pass — **superseded** |
 | 2026-08-22 | identity | UX target: ZCode look + harness in VibeCoder (native SwiftUI, BYO HTTP). Not Electron, not a ZCode product. Not 99% until it feels like that. | Max: keep going |
+| 2026-09-13 | §3.8, §3.12, §4.2, §4.4, §6.3 | Ask-mode patch review is a composer row + faded receipt (same family as shell). Worktree Merge/Discard stays a sheet. Composer shows **Select a model first** when Send is grey. | Conversation contract: decisions stay in the thread |
+| 2026-09-13 | §3.12 | Schedule create/update/delete is the shell confirm-card family (Allow/Deny, full untruncated prompt). Debug patch review uses `pendingBatch`, not a covering sheet. | Conversation contract leftover after Kirk’s cron gate |
+| 2026-09-13 | §2.3, §5 | Layout table lists the composer patch row (~280 pt), not a covering sheet. Diff tokens name in-thread review. | Conversation-contract leftover after Kirk’s Plan → Ask prompt |
 | 2026-08-16 | **all** | **Rewritten to match shipped 1.0.5 code; identity confirmed as orange accent + SF (was Azure/Geist spec). Wave U1 additions recorded: syntax-highlighted chat code blocks; turn-end change-summary card with Undo; session-scoped permission grant + keyboard nav in approval sheet; command palette sections/arrow-key selection (~22 items); Settings → Hooks editor tab.** | UI parity wave — live app is source of truth. Also recorded as **removed** (do not resurrect): onboarding, license/trial, Geist, Azure/Cobalt, 4-icon sidebar, icon-only collapse, 1280×800 default, per-hunk Accept/Reject, ToolStub, in-transcript PlanCard, Library/Discover, load sliders, visible focus rings, docked status bar |
 
 **Intentionally not in this spec (compiled leftovers):** `SidebarShell` engine strip, `ToolCallView` / `ThoughtProcessBlock` / `StepperRailSpec`, `ProcessingStatusBar` / `ZCodeStatusBar`, `PermissionsSheetView`, `ConversationListViewModel`, `NavigationState`, `EmptyDetailView`. Do not treat them as UX requirements.

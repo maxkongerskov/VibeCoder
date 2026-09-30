@@ -1,0 +1,478 @@
+//
+//  ProductCodingLoop.swift
+//
+//  In-process orchestrator and worker. The worker is a session object
+//  with an output stream. No terminal and no external app.
+//
+
+import Foundation
+
+public enum CodingLoopPhase: String, Sendable, Equatable {
+    case idle
+    case awaitingTask
+    case awaitingConfirmation
+    case running
+    case stopped
+}
+
+public enum WorkerSignal: Sendable, Equatable {
+    case text(String)
+    case finished
+    case contextFull
+    case missingUltracode
+}
+
+public protocol LoopWorkerSession: Sendable {
+    var id: String { get }
+    var modelName: String { get }
+    func send(_ prompt: String) async
+    func nextSignal() async -> WorkerSignal?
+    func cancel() async
+}
+
+public protocol LoopWorkerDriving: Sendable {
+    func spawn(sessionID: String, modelName: String) async -> any LoopWorkerSession
+}
+
+public struct LoopPlanner: Sendable {
+    public var dissect: @Sendable (String) async -> [LoopTask]
+
+    public init(dissect: @escaping @Sendable (String) async -> [LoopTask]) {
+        self.dissect = dissect
+    }
+}
+
+public actor ProductCodingLoop {
+    public static let failureCap = 3
+    public static let respawnCap = 3
+    public static let exchangeRotate = 15
+
+    public private(set) var phase: CodingLoopPhase = .idle
+    public private(set) var sessionID: String = ""
+    public let projectRoot: URL
+
+    private let paths: LoopPaths
+    private let driver: any LoopWorkerDriving
+    private let planner: LoopPlanner
+    private let verifier: any LoopVerifying
+    private let modelName: String
+    private let now: @Sendable () -> Date
+    private var worker: (any LoopWorkerSession)?
+    private var document: HandoffDocument
+    private var exchanges = 0
+    private var sentPrompts: [String] = []
+
+    public init(
+        projectRoot: URL,
+        driver: any LoopWorkerDriving,
+        planner: LoopPlanner,
+        verifier: any LoopVerifying,
+        modelName: String,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) throws {
+        self.projectRoot = projectRoot
+        self.paths = try LoopStore.ensure(projectRoot: projectRoot)
+        self.driver = driver
+        self.planner = planner
+        self.verifier = verifier
+        self.modelName = modelName
+        self.now = now
+        let existing = try LoopStore.read(paths.handoff)
+        self.document = HandoffDocument.parse(existing)
+    }
+
+    public func promptsSent() -> [String] { sentPrompts }
+
+    public func handoff() -> HandoffDocument { document }
+
+    /// Create the loop files if needed, spawn an idle worker, and wait.
+    /// Parked tasks are left untouched.
+    public func setup() async throws {
+        let existing = try LoopStore.read(paths.handoff)
+        document = HandoffDocument.parse(existing)
+        sessionID = try LoopStore.nextSessionID(paths: paths)
+        worker = await driver.spawn(sessionID: sessionID, modelName: modelName)
+        let idle = idlePrompt()
+        sentPrompts.append(idle)
+        await worker?.send(idle)
+        _ = await collect(applyTo: nil)
+        let unfinished = document.tasks.contains {
+            $0.status == .open || $0.status == .inProgress
+        }
+        if unfinished {
+            document.statusLine = "parked tasks are waiting for confirmation"
+            phase = .awaitingConfirmation
+        } else {
+            document.statusLine = "awaiting a task"
+            if document.findingsPointer.isEmpty {
+                document.findingsPointer = findingsPointerText()
+            }
+            phase = .awaitingTask
+        }
+        try persistHandoff()
+    }
+
+    /// Resume parked tasks. Does nothing when a new problem is required.
+    public func confirmParked() async throws {
+        guard phase == .awaitingConfirmation || phase == .awaitingTask else { return }
+        phase = .running
+        try await driveOpenTasks()
+    }
+
+    /// A new human problem. Replaces the task list and runs it.
+    public func submit(problem: String) async throws {
+        let tasks = await planner.dissect(problem)
+        let parked = document.tasks
+            .filter { $0.status == .open || $0.status == .inProgress }
+            .map(\.id)
+        document.tasks = tasks
+        if parked.isEmpty {
+            document.statusLine = "working"
+        } else {
+            document.statusLine = "new problem replaced parked tasks: \(parked.joined(separator: ", "))"
+        }
+        document.findingsPointer = findingsPointerText()
+        phase = .running
+        try persistHandoff()
+        try await driveOpenTasks()
+    }
+
+    // MARK: - Drive
+
+    private func driveOpenTasks() async throws {
+        while let index = document.tasks.firstIndex(where: {
+            $0.status == .open || $0.status == .inProgress
+        }) {
+            try await runOne(index: index)
+            if exchanges >= Self.exchangeRotate {
+                try rotateSelf()
+            }
+        }
+        if phase != .stopped {
+            document.statusLine = "awaiting a task"
+            phase = .awaitingTask
+            try persistHandoff()
+        }
+    }
+
+    private func runOne(index: Int) async throws {
+        document.tasks[index].status = .inProgress
+        try persistHandoff()
+        var failures = document.tasks[index].failureCount
+        var respawns = document.tasks[index].respawnCount
+
+        while document.tasks[index].status == .inProgress {
+            let task = document.tasks[index]
+            let prompt = taskPrompt(task)
+            guard prompt.contains("ultracode"),
+                  let ultra = prompt.range(of: "ultracode"),
+                  let taskWord = prompt.range(of: "Task \(task.id)"),
+                  ultra.lowerBound < taskWord.lowerBound else {
+                respawns += 1
+                document.tasks[index].respawnCount = respawns
+                if respawns >= Self.respawnCap {
+                    document.tasks[index].status = .blocked
+                    try persistHandoff()
+                    return
+                }
+                try await respawnWorker()
+                continue
+            }
+
+            try LoopStore.appendSession(
+                paths: paths,
+                id: sessionID,
+                text: LoopStore.sessionHeader(
+                    id: sessionID,
+                    model: modelName,
+                    date: now(),
+                    task: "\(task.id) \(task.goal)"))
+            sentPrompts.append(prompt)
+            exchanges += 1
+            await worker?.send(prompt)
+            let outcome = await collect(applyTo: index)
+
+            switch outcome {
+            case .missingUltracode, .contextFull:
+                respawns += 1
+                document.tasks[index].respawnCount = respawns
+                try persistHandoff()
+                if respawns >= Self.respawnCap {
+                    document.tasks[index].status = .blocked
+                    try persistHandoff()
+                    return
+                }
+                try await respawnWorker()
+                continue
+            case .finished(let text) where text.contains("BLOCKED no model loaded"):
+                document.tasks[index].status = .blocked
+                try LoopStore.appendSession(paths: paths, id: sessionID, text: text + "\n")
+                try persistHandoff()
+                try rotateSessions()
+                return
+            case .finished:
+                break
+            }
+
+            let verify = await verifier.verify(projectRoot: projectRoot)
+            if verify.missingCommand {
+                document.tasks[index].status = .blocked
+                try LoopStore.appendSession(
+                    paths: paths,
+                    id: sessionID,
+                    text: verify.output + "\n")
+                try persistHandoff()
+                try rotateSessions()
+                return
+            }
+            if verify.exitCode == 0 {
+                document.tasks[index].status = .done
+                try persistHandoff()
+                try rotateSessions()
+                return
+            }
+            failures += 1
+            document.tasks[index].failureCount = failures
+            try LoopStore.appendSession(
+                paths: paths,
+                id: sessionID,
+                text: verify.output)
+            try persistHandoff()
+            if failures >= Self.failureCap {
+                document.tasks[index].status = .blocked
+                try persistHandoff()
+                try rotateSessions()
+                return
+            }
+        }
+    }
+
+    private enum Delivery {
+        case finished(String)
+        case contextFull
+        case missingUltracode
+    }
+
+    private func collect(applyTo index: Int?) async -> Delivery {
+        guard let worker else { return .finished("") }
+        var pending = ""
+        var all = ""
+        while let signal = await worker.nextSignal() {
+            switch signal {
+            case .text(let chunk):
+                all += chunk
+                pending += chunk
+                if let index {
+                    pending = applyLines(pending, taskIndex: index)
+                }
+            case .finished:
+                if let index, !pending.isEmpty {
+                    _ = applyLines(pending + "\n", taskIndex: index)
+                }
+                return .finished(all)
+            case .contextFull:
+                if let index, !pending.isEmpty {
+                    _ = applyLines(pending + "\n", taskIndex: index)
+                }
+                return .contextFull
+            case .missingUltracode:
+                return .missingUltracode
+            }
+        }
+        return .finished(all)
+    }
+
+    private func applyLines(_ buffer: String, taskIndex: Int) -> String {
+        var rest = buffer
+        while let newline = rest.firstIndex(of: "\n") {
+            let line = String(rest[..<newline])
+            rest = String(rest[rest.index(after: newline)...])
+            if HandoffDocument.applyWorkerLine(line, to: &document.tasks[taskIndex]) {
+                try? persistHandoff()
+            }
+        }
+        return rest
+    }
+
+    private func respawnWorker() async throws {
+        await worker?.cancel()
+        try rotateSessions()
+        sessionID = try LoopStore.nextSessionID(paths: paths)
+        worker = await driver.spawn(sessionID: sessionID, modelName: modelName)
+        exchanges = 0
+    }
+
+    private func rotateSelf() throws {
+        try rotateSessions()
+        sessionID = try LoopStore.nextSessionID(paths: paths)
+        exchanges = 0
+        document.statusLine = "orchestrator handoff refreshed"
+        try persistHandoff()
+    }
+
+    private func rotateSessions() throws {
+        try LoopStore.rotateSessionFiles(paths: paths)
+        document.findingsPointer = findingsPointerText()
+    }
+
+    private func persistHandoff() throws {
+        try LoopStore.writeHandoff(paths: paths, text: document.render())
+    }
+
+    private func findingsPointerText() -> String {
+        let findings = (try? LoopStore.read(paths.findings)) ?? ""
+        let lines = findings.isEmpty ? 0 : findings.components(separatedBy: "\n").count
+        if lines == 0 {
+            return ".loop/findings.md is empty. Read it from the start."
+        }
+        return ".loop/findings.md has \(lines) lines. Read it from the start. Detail for session \(sessionID) is in .loop/findings.md.\(sessionID) until rotation."
+    }
+
+    private func idlePrompt() -> String {
+        "Session \(sessionID). You are the in-process worker. No task is assigned. Do not edit files. Reply READY \(sessionID)."
+    }
+
+    private func taskPrompt(_ task: LoopTask) -> String {
+        """
+        ultracode
+        Session \(sessionID). Pointer: \(document.findingsPointer) Write only .loop/findings.md.\(sessionID). Do not write findings.md or handoff.md. Do not modify files outside \(task.path).
+        Task \(task.id): \(task.goal)
+        Before other work, emit one line per sub-item: SUBITEM <id> | <goal> | open
+        When a sub-item finishes: SUBITEM-UPDATE <id> | done
+        When the task work is finished emit LOOP-TASK-DONE
+        """
+    }
+}
+
+// MARK: - In-process worker
+
+public final class CallbackLoopDriver: LoopWorkerDriving, @unchecked Sendable {
+    public var modelName: String
+    private let run: @Sendable (String) async -> String
+
+    public init(modelName: String, run: @escaping @Sendable (String) async -> String) {
+        self.modelName = modelName
+        self.run = run
+    }
+
+    public func spawn(sessionID: String, modelName: String) async -> any LoopWorkerSession {
+        CallbackLoopSession(id: sessionID, modelName: modelName, run: run)
+    }
+}
+
+final class CallbackLoopSession: LoopWorkerSession, @unchecked Sendable {
+    let id: String
+    let modelName: String
+    private let run: @Sendable (String) async -> String
+    private var continuation: AsyncStream<WorkerSignal>.Continuation?
+    private let stream: AsyncStream<WorkerSignal>
+    private var iterator: AsyncStream<WorkerSignal>.AsyncIterator?
+
+    init(id: String, modelName: String, run: @escaping @Sendable (String) async -> String) {
+        self.id = id
+        self.modelName = modelName
+        self.run = run
+        var captured: AsyncStream<WorkerSignal>.Continuation?
+        self.stream = AsyncStream { captured = $0 }
+        self.continuation = captured
+    }
+
+    func nextSignal() async -> WorkerSignal? {
+        if iterator == nil {
+            iterator = stream.makeAsyncIterator()
+        }
+        guard var iter = iterator else { return nil }
+        let value = await iter.next()
+        iterator = iter
+        return value
+    }
+
+    func send(_ prompt: String) async {
+        if prompt.contains("Task ") && !prompt.contains("ultracode") {
+            continuation?.yield(.missingUltracode)
+            return
+        }
+        if prompt.contains("No task is assigned") {
+            continuation?.yield(.text("READY \(id)\n"))
+            continuation?.yield(.finished)
+            return
+        }
+        let text = await run(prompt)
+        let lower = text.lowercased()
+        if lower.contains("context") && (lower.contains("exhaust") || lower.contains("context length")) {
+            continuation?.yield(.text(text))
+            continuation?.yield(.contextFull)
+            return
+        }
+        continuation?.yield(.text(text))
+        continuation?.yield(.finished)
+    }
+
+    func cancel() async {
+        continuation?.finish()
+        continuation = nil
+    }
+}
+
+/// Test double. Each `send` runs `handle`, which may yield signals.
+public final class ScriptedLoopDriver: LoopWorkerDriving, @unchecked Sendable {
+    public var spawned: [ScriptedLoopSession] = []
+    public var handle: @Sendable (ScriptedLoopSession, String) -> Void
+
+    public init(handle: @escaping @Sendable (ScriptedLoopSession, String) -> Void) {
+        self.handle = handle
+    }
+
+    public func spawn(sessionID: String, modelName: String) async -> any LoopWorkerSession {
+        let session = ScriptedLoopSession(id: sessionID, modelName: modelName, handle: handle)
+        spawned.append(session)
+        return session
+    }
+}
+
+public final class ScriptedLoopSession: LoopWorkerSession, @unchecked Sendable {
+    public let id: String
+    public let modelName: String
+    public private(set) var prompts: [String] = []
+    private let handle: @Sendable (ScriptedLoopSession, String) -> Void
+    private var continuation: AsyncStream<WorkerSignal>.Continuation?
+    private let stream: AsyncStream<WorkerSignal>
+    private var iterator: AsyncStream<WorkerSignal>.AsyncIterator?
+
+    init(id: String, modelName: String, handle: @escaping @Sendable (ScriptedLoopSession, String) -> Void) {
+        self.id = id
+        self.modelName = modelName
+        self.handle = handle
+        var captured: AsyncStream<WorkerSignal>.Continuation?
+        self.stream = AsyncStream { captured = $0 }
+        self.continuation = captured
+    }
+
+    public func nextSignal() async -> WorkerSignal? {
+        if iterator == nil {
+            iterator = stream.makeAsyncIterator()
+        }
+        guard var iter = iterator else { return nil }
+        let value = await iter.next()
+        iterator = iter
+        return value
+    }
+
+    public func emit(_ signal: WorkerSignal) {
+        continuation?.yield(signal)
+    }
+
+    public func send(_ prompt: String) async {
+        prompts.append(prompt)
+        if prompt.contains("No task is assigned") {
+            emit(.text("READY \(id)\n"))
+            emit(.finished)
+            return
+        }
+        handle(self, prompt)
+    }
+
+    public func cancel() async {
+        continuation?.finish()
+    }
+}

@@ -43,6 +43,9 @@ struct ChatView: View {
     @State private var planPanelDismissedIdentity: String? = nil
     @State private var detectedLoopback: [LoopbackDetectHit] = []
 
+    /// In-process coding loop. The worker is not a terminal.
+    @StateObject private var codingLoop = CodingLoopHost()
+
     /// Find in task (⌘F) — overlay + current match in this transcript.
     @State private var showFindInTask = false
     @State private var findQuery = ""
@@ -139,6 +142,27 @@ struct ChatView: View {
                         .padding(.top, 52)
                         .padding(.trailing, sideGutter)
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    LoopProgressCard(projectRoot: loopProjectRoot)
+                        .padding(.trailing, max(16, sideGutter))
+                        .padding(.bottom, 176)
+                }
+                .task(id: loopProjectRoot?.path ?? "") {
+                    guard let root = loopProjectRoot else { return }
+                    await codingLoop.arm(app: app, projectRoot: root)
+                }
+                .onChange(of: codingLoop.phase) { _, phase in
+                    switch phase {
+                    case .awaitingTask:
+                        viewModel.statusLine = "Coding loop ready. The next message is the task."
+                    case .awaitingConfirmation:
+                        viewModel.statusLine = "Coding loop has unfinished tasks. Send continue, or send a new problem."
+                    case .running:
+                        viewModel.statusLine = "Coding loop is working."
+                    case .idle, .stopped:
+                        break
+                    }
+                }
         }
         .background(Theme.Palette.canvas)
         .onReceive(NotificationCenter.default.publisher(for: .exportConversationRequested)) { note in
@@ -213,24 +237,8 @@ struct ChatView: View {
         } message: { msg in
             Text(msg)
         }
-        // Patch review sheet. When Safe Mode is on, `apply_patch`
-        // suspends and publishes a batch into the coordinator; we
-        // present the sheet here. Mounted as an empty background view
-        // because the coordinator (held on AppViewModel) is a separate
-        // ObservableObject that needs explicit @ObservedObject binding
-        // — env-object propagation would skip its @Published changes.
-        .background(
-            PatchReviewSheetMount(
-                coordinator: app.patchReviewCoordinator,
-                // Prefer worktree when active so @-mentions / path UX match
-                // where ToolContext.workingDirectory writes (Wave C W13).
-                projectRoot: viewModel.conversation.worktreeRootURL
-                    ?? viewModel.conversation.projectRoot
-            )
-        )
-        .background(
-            ShellApprovalSheetMount(coordinator: app.shellApprovalCoordinatorService)
-        )
+        // Patch review is a composer row + faded receipt, not a covering sheet.
+        // Shell approval is the same family. Worktree merge/discard stays a sheet.
 
         // Live timer — ticks every second while a turn is in flight,
         // driving the WorkingHeader "Working for Ns" display.
@@ -877,6 +885,7 @@ struct ChatView: View {
                         isRunning: running,
                         streamingContent: viewModel.streamingContent,
                         noticesEmpty: viewModel.transcriptNotices.isEmpty
+                            && viewModel.approvalReceipts.isEmpty
                     )
 
                     // ZCode-style empty chat: outline monogram fills the
@@ -929,6 +938,14 @@ struct ChatView: View {
                     if running {
                         pendingAssistantBubble(scaledFont: scaledFont)
                     }
+
+                    ForEach(viewModel.approvalReceipts) { receipt in
+                        ShellApprovalReceiptCard(receipt: receipt)
+                            .id(receipt.id)
+                            .padding(.top, 8)
+                    }
+
+                    PatchReviewReceiptList(coordinator: app.patchReviewCoordinator)
 
                     // Stop button → quiet marker under the LLM reply.
                     ForEach(viewModel.transcriptNotices.filter { $0.kind == .userStopped }) { notice in
@@ -1197,6 +1214,12 @@ struct ChatView: View {
         return messageID
     }
 
+    private var loopProjectRoot: URL? {
+        viewModel.conversation.worktreeRootURL
+            ?? viewModel.conversation.projectRoot
+            ?? app.openedProject?.url
+    }
+
     // MARK: - Send
 
     private func handleSend() {
@@ -1231,6 +1254,24 @@ struct ChatView: View {
                     draftInput = text
                 }
                 isSending = false
+            }
+            return
+        }
+
+        if codingLoop.ownsComposer {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if codingLoop.phase == .running {
+                viewModel.statusLine = "Coding loop is working."
+                isSending = false
+                return
+            }
+            draftInput = ""
+            isSending = false
+            if codingLoop.phase == .awaitingConfirmation,
+               trimmed.lowercased() == "continue" {
+                Task { await codingLoop.confirm() }
+            } else {
+                Task { await codingLoop.submit(trimmed) }
             }
             return
         }
@@ -1305,92 +1346,7 @@ struct ChatView: View {
 
 }
 
-// MARK: - ShellApprovalSheetMount (Wave B S4)
 
-private struct ShellApprovalSheetMount: View {
-    @ObservedObject var coordinator: ShellApprovalCoordinatorService
-
-    var body: some View {
-        Color.clear
-            .sheet(item: $coordinator.pending, onDismiss: {
-                // Esc / close without a button → fail closed so the turn does not hang.
-                coordinator.handleSheetDismiss()
-            }) { pending in
-                ShellApprovalSheet(request: pending.request) { decision in
-                    coordinator.resolve(decision)
-                }
-            }
-    }
-}
-
-// MARK: - PatchReviewSheetMount
-//
-// Standalone observer view for the PatchReviewCoordinator. Lives next
-// to ChatView because that's the only screen patch review is meaningful
-// from. Carries the coordinator as @ObservedObject so its @Published
-// `pendingBatch` re-renders this view — env-object propagation alone
-// would skip ObservableObject children.
-
-private struct PatchReviewSheetMount: View {
-    @ObservedObject var coordinator: PatchReviewCoordinator
-    /// Active conversation project root — scopes durable folder grants.
-    var projectRoot: URL?
-
-    var body: some View {
-        Color.clear
-            .sheet(item: $coordinator.pendingBatch, onDismiss: {
-                coordinator.rejectIfStillPending()
-            }) { batch in
-                // Translate previews → UI FilePatch values, and keep a
-                // path→preview-id map so file-level decisions map back
-                // to AgentCore `PatchDecision` (accept/reject whole files).
-                let uiPatches = batch.previews.map(FilePatch.from(preview:))
-                let pathToPreviewID: [String: UUID] = Dictionary(
-                    uniqueKeysWithValues: batch.previews.map { ($0.path, $0.id) }
-                )
-                let grantProjectKey = SafeModeConfig.normalizePath(
-                    (projectRoot ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).path
-                )
-
-                PatchReviewSheetV2(
-                    patches: uiPatches,
-                    onApply: { fileDecisions in
-                        // File-level only — UI and wire format agree (v1).
-                        let decision = PatchReviewApplyMapping.toPatchDecision(
-                            decisions: fileDecisions,
-                            pathToPreviewID: pathToPreviewID,
-                            previewCount: batch.previews.count
-                        )
-                        coordinator.resolve(decision)
-                    },
-                    onCancel: {
-                        coordinator.resolve(.rejectAll)
-                    },
-                    onAlwaysAllowFolder: { fileDecisions in
-                        // Remember the common directory so future Ask prompts
-                        // for this tree are skipped (durable grants).
-                        let acceptedPaths = fileDecisions
-                            .filter { $0.value == .accepted }
-                            .map { URL(fileURLWithPath: $0.key) }
-                        if let dir = PathConfinement.commonDirectory(for: acceptedPaths) {
-                            Task {
-                                await RememberedGrants.shared.alwaysAllowDirectory(
-                                    dir,
-                                    projectKey: grantProjectKey
-                                )
-                            }
-                        }
-                        let decision = PatchReviewApplyMapping.toPatchDecision(
-                            decisions: fileDecisions,
-                            pathToPreviewID: pathToPreviewID,
-                            previewCount: batch.previews.count
-                        )
-                        coordinator.resolve(decision)
-                    }
-                )
-            }
-    }
-}
 
 // MARK: - Orchestrator plan block
 
@@ -1487,6 +1443,260 @@ private struct PlanApprovalCardMount: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .accessibilityLabel("\(SwitchModeCardCopy.approve) · plan waiting")
         }
+    }
+}
+
+// MARK: - Coding loop card
+
+private struct LoopProgressCard: View {
+    let projectRoot: URL?
+    @State private var document: HandoffDocument?
+
+    var body: some View {
+        Group {
+            if let document, Self.visible(document) {
+                card(document)
+            }
+        }
+        .task(id: projectRoot?.path ?? "") {
+            while !Task.isCancelled {
+                reload()
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+        }
+    }
+
+    private static func visible(_ document: HandoffDocument) -> Bool {
+        if !document.tasks.isEmpty { return true }
+        let status = document.statusLine.lowercased()
+        return status.contains("await") || status.contains("park") || status.contains("work")
+    }
+
+    private func reload() {
+        guard let projectRoot else {
+            document = nil
+            return
+        }
+        let url = projectRoot.appendingPathComponent(".loop/handoff.md")
+        guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else {
+            document = nil
+            return
+        }
+        document = HandoffDocument.parse(text)
+    }
+
+    private func card(_ document: HandoffDocument) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Loop")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.primary)
+                Spacer(minLength: 8)
+                if document.totalCount > 0 {
+                    Text("\(document.completedCount) of \(document.totalCount)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.Palette.secondary)
+                }
+            }
+            if document.tasks.isEmpty {
+                Text(document.statusLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.Palette.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(document.cardLines) { line in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                if line.linedOut {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(Theme.Palette.secondary)
+                                }
+                                Text(line.title)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(line.linedOut ? Theme.Palette.secondary : Theme.Palette.primary)
+                                    .strikethrough(line.linedOut, color: Theme.Palette.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.leading, line.isSubitem ? 14 : 0)
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .padding(10)
+        .frame(width: 280, alignment: .leading)
+        .background(Theme.Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.Palette.divider, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.16), radius: 8, y: 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText(document))
+    }
+
+    private func accessibilityText(_ document: HandoffDocument) -> String {
+        let lines = document.cardLines.map(\.title).joined(separator: ", ")
+        if document.totalCount == 0 { return "Loop. \(document.statusLine)" }
+        return "Loop. \(document.completedCount) of \(document.totalCount). \(lines)"
+    }
+}
+
+@MainActor
+final class CodingLoopHost: ObservableObject {
+    @Published private(set) var phase: CodingLoopPhase = .idle
+    private var loop: ProductCodingLoop?
+    private var armedRoot: URL?
+
+    var ownsComposer: Bool {
+        switch phase {
+        case .awaitingTask, .awaitingConfirmation, .running:
+            return true
+        case .idle, .stopped:
+            return false
+        }
+    }
+
+    func arm(app: AppViewModel, projectRoot: URL) async {
+        guard armedRoot != projectRoot else { return }
+        armedRoot = projectRoot
+        let root = projectRoot
+        let model = await Self.resolveModel(app: app)
+        let name = model?.displayName ?? "loaded"
+        let driver = CallbackLoopDriver(modelName: name) { prompt in
+            await Self.runTurn(app: app, projectRoot: root, prompt: prompt)
+        }
+        let planner = LoopPlanner { problem in
+            let raw = await Self.runTurn(
+                app: app,
+                projectRoot: root,
+                prompt: Self.dissectPrompt(problem, path: root.path))
+            return HandoffDocument.tasks(
+                fromPlannerOutput: raw,
+                fallbackProblem: problem,
+                fallbackPath: root.path)
+        }
+        do {
+            let created = try ProductCodingLoop(
+                projectRoot: root,
+                driver: driver,
+                planner: planner,
+                verifier: ShellLoopVerifier(),
+                modelName: name)
+            loop = created
+            try await created.setup()
+            phase = await created.phase
+        } catch {
+            loop = nil
+            armedRoot = nil
+            phase = .idle
+        }
+    }
+
+    func submit(_ problem: String) async {
+        phase = .running
+        try? await loop?.submit(problem: problem)
+        phase = await loop?.phase ?? .idle
+    }
+
+    func confirm() async {
+        phase = .running
+        try? await loop?.confirmParked()
+        phase = await loop?.phase ?? .idle
+    }
+
+    private static func dissectPrompt(_ problem: String, path: String) -> String {
+        """
+        Split this problem into the smallest testable tasks.
+        Reply with one line per task and no other text:
+        TASK <id> | <severity> | <path> | <goal>
+        Use path \(path) when a file is not known.
+        Problem:
+        \(problem)
+        """
+    }
+
+    private static func resolveModel(app: AppViewModel) async -> ModelDescriptor? {
+        if let role = app.executingRole(), let model = await app.resolveRoleModel(for: role) {
+            return model
+        }
+        let models = (try? await app.currentBackend().listModels()) ?? []
+        if let id = app.selectedModelID {
+            return models.first { $0.id == id }
+        }
+        return nil
+    }
+
+    private static func runTurn(app: AppViewModel, projectRoot: URL, prompt: String) async -> String {
+        guard let model = await resolveModel(app: app) else {
+            return "BLOCKED no model loaded"
+        }
+        let (config, sampling, _) = await AgentRunBootstrap.prepareChatRun(
+            workerModel: model,
+            settings: app.settings,
+            store: ModelSettingsStore.shared,
+            xcodeMCPLive: app.xcodeMCPLive,
+            headless: true,
+            safeMode: nil,
+            patchReviewer: nil,
+            userQuestionReviewer: nil,
+            planApprovalReviewer: nil,
+            shellApprovalCoordinator: nil,
+            orchestratorBrief: nil,
+            thinking: nil,
+            samplingOverride: nil,
+            executionMode: .edit)
+        let backend = app.executingRole().map { app.backend(for: $0) } ?? app.currentBackend()
+        let definition = AgentDefinition(
+            backend: backend,
+            model: model,
+            loopConfig: config,
+            sampling: sampling,
+            displayName: model.displayName)
+        let session = AgentSession(definition: definition)
+        let box = TextBox()
+        do {
+            _ = try await session.execute(
+                userMessage: prompt,
+                conversation: Conversation(projectRoot: projectRoot)
+            ) { event in
+                if case .textDelta(let delta) = event {
+                    box.add(delta)
+                } else if case .assistantMessage(let message) = event, box.isEmpty {
+                    box.add(message.content)
+                }
+            }
+        } catch {
+            box.add(error.localizedDescription)
+        }
+        let text = box.value
+        return text.isEmpty ? "BLOCKED no model loaded" : text
+    }
+}
+
+private final class TextBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = ""
+
+    var value: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    var isEmpty: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage.isEmpty
+    }
+
+    func add(_ text: String) {
+        lock.lock()
+        storage += text
+        lock.unlock()
     }
 }
 

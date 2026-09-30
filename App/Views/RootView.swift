@@ -128,7 +128,6 @@ struct RootView: View {
     @State private var showingSettings = false
     /// Deep-link into a Settings tab (`SettingsTab.rawValue`), e.g. "mcp".
     @State private var settingsInitialTab: String? = nil
-    @State private var showingPatchReview = false
     @State private var showingWorktreeReview = false
     @State private var showingTasksList = false
     /// When non-nil, the MoveToProjectSheet presents bound to this
@@ -279,10 +278,8 @@ struct RootView: View {
                 ModelPickerSheet(selectedModelID: activeModelIDBinding)
                     .environmentObject(app)
             }
-            .sheet(isPresented: $showingPatchReview) {
-                PatchReviewSheetV2(onApply: { _ in showingPatchReview = false })
-                    .frame(minWidth: 760, minHeight: 540)
-            }
+            // Ask-mode patch review is a composer row. Debug ⌘⇧P uses
+            // PatchReviewCoordinator.pendingBatch — do not remount a covering sheet.
             .sheet(isPresented: $showingWorktreeReview) {
                 WorktreeReviewSheet(
                     branchName: "agentos/a4f2c3",
@@ -380,7 +377,7 @@ struct RootView: View {
                 selectedTab = .chat
             }
             .onReceive(NotificationCenter.default.publisher(for: .showPatchReviewDebug)) { _ in
-                showingPatchReview = true
+                app.patchReviewCoordinator.presentDebugSample()
             }
             .onReceive(NotificationCenter.default.publisher(for: .showWorktreeReviewDebug)) { _ in
                 showingWorktreeReview = true

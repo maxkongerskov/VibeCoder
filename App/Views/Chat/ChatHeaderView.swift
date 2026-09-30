@@ -41,8 +41,9 @@ struct ChatHeaderView: View {
     var onReviewWorktree: () -> Void = {}
     var onDisableWorktree: () -> Void = {}
     var onDelete: () -> Void = {}
-    /// Real ChatView passes a closure that writes to `app.safeModeOn`,
-    /// which gates whether `apply_patch` surfaces the PatchReviewSheet.
+    /// Real ChatView passes a closure that writes to `app.safeModeOn`.
+    /// Ask-mode `apply_patch` still uses host review in the composer
+    /// (`PatchReviewCoordinator.pendingBatch`), not a covering sheet.
     /// MockChatView leaves it as the default no-op.
     var onSafeModeChanged: (Bool) -> Void = { _ in }
 

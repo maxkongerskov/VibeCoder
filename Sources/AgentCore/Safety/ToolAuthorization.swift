@@ -148,6 +148,13 @@ public struct AuthorizationConfig: Sendable {
 
 public enum ToolAuthorization {
 
+    /// Schedule create/update/delete — confirm-card family. Ask, Auto, and
+    /// Full all return `.ask` so `ShellApprovalCoordinator` suspends before
+    /// persist. `cron_list` is not in this set (list only, no card).
+    public static let scheduleConfirmCardTools: Set<String> = [
+        "cron_create", "cron_update", "cron_delete",
+    ]
+
     /// Tools that are always auto-approved when not denied by a rule.
     /// Note: `task` and `kill_task` are intentionally NOT listed — they
     /// carry `.executes` permission and go through mode/deny gates.
@@ -258,6 +265,22 @@ public enum ToolAuthorization {
         }
         if matchedAsk {
             return .ask("Approval required by rule for tool '\(toolName)'")
+        }
+
+        // Confirm-card family: every create/update/delete is its own card,
+        // including Auto (.edit) and Full (.yolo / nil mode). Remembered
+        // Always must not skip the next schedule. Plan still denies.
+        // cron_list is a list — never a card.
+        if toolName == "cron_list" {
+            return .allow
+        }
+        if scheduleConfirmCardTools.contains(toolName) {
+            if context.executionMode == .plan {
+                return .deny(
+                    "Plan mode: scheduling is blocked. "
+                    + afterPlanApproveAsk)
+            }
+            return .ask("Schedule mutation requires confirmation for '\(toolName)'")
         }
 
         // Dangerous shell: never remembered; interactive shell approver or deny.
@@ -502,6 +525,11 @@ public enum ToolAuthorization {
         return .allow
     }
 
+    /// App Approve lands on Ask (`ExecutionMode.build`), not Auto/Full.
+    /// File edits then wait in the composer. Plan deny copy must match.
+    private static let afterPlanApproveAsk =
+        "Switch to Ask after the plan is approved. File edits then wait in the composer."
+
     private static func evaluatePlanMode(
         toolName: String,
         permission: ToolPermission,
@@ -529,7 +557,7 @@ public enum ToolAuthorization {
             }
             return .deny(
                 "Plan mode is read-only for shell. Only inspect commands (ls, cat, git status/diff, rg, …) are allowed. "
-                + "Switch to Auto or Full access to run mutating commands.")
+                + afterPlanApproveAsk)
         }
 
         // Mutating tools: only session plan file (write_file/edit path args).
@@ -540,7 +568,7 @@ public enum ToolAuthorization {
             if toolName == "apply_patch" {
                 return .deny(
                     "Plan mode: apply_patch is blocked. Only the session plan file may be written. "
-                    + "Switch to Auto or Full access after the plan is approved.")
+                    + afterPlanApproveAsk)
             }
             let pathValues = pathArgumentKeys.compactMap { arguments.stringOptional($0) }
                 .filter { !$0.isEmpty }
@@ -559,7 +587,7 @@ public enum ToolAuthorization {
             return .deny(
                 "Plan mode: mutations are limited to the session plan file "
                 + "(\(planHint)). "
-                + "Switch to Auto or Full access after the plan is approved.")
+                + afterPlanApproveAsk)
         }
 
         if permission == .executes {
@@ -567,7 +595,7 @@ public enum ToolAuthorization {
             if isMCPToolName(toolName) {
                 return .deny(
                     "Plan mode: MCP tools are blocked ('\(toolName)'). "
-                    + "Switch to Auto or Full access to use external MCP servers.")
+                    + afterPlanApproveAsk)
             }
             if toolName == "kill_task" {
                 return .deny("Plan mode: kill_task is blocked.")
@@ -580,12 +608,12 @@ public enum ToolAuthorization {
         if permission == .network {
             return .deny(
                 "Plan mode: network tools are blocked unless listed as read-only inspect. "
-                + "Switch to Auto or Full access for unrestricted network use.")
+                + afterPlanApproveAsk)
         }
 
         return .deny(
             "Plan mode: tool '\(toolName)' is not permitted. "
-            + "Switch to Auto or Full access after the plan is approved.")
+            + afterPlanApproveAsk)
     }
 
     private static func applyPlanAndSafeMode(

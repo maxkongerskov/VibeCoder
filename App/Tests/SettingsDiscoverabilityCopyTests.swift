@@ -102,6 +102,7 @@ final class SettingsDiscoverabilityCopyTests: XCTestCase {
         XCTAssertTrue(
             EmptyChatCopy.subtitle(availableModelsEmpty: false, hasSelectedModel: false)
                 .localizedCaseInsensitiveContains("model chip"))
+        XCTAssertEqual(EmptyChatCopy.selectModelFirst, "Select a model first")
     }
 
     func testWorktreeBindCopySurfacesSkippedNotGitOnly() {
@@ -130,6 +131,11 @@ final class SettingsDiscoverabilityCopyTests: XCTestCase {
             [.review, .editMain],
             "Edit main tree is a distinct action from Review (opt-out, not discard)"
         )
+    }
+
+    func testComposerReturnKeyShiftIsNewlineOtherwiseSend() {
+        XCTAssertEqual(ComposerReturnKey.action(shift: false), .send)
+        XCTAssertEqual(ComposerReturnKey.action(shift: true), .newline)
     }
 
     func testComposerTabKeyShiftTabCyclesModeAndDoesNotStealSlashTab() {
@@ -421,6 +427,13 @@ final class SettingsDiscoverabilityCopyTests: XCTestCase {
         XCTAssertEqual(SwitchModeCardCopy.verb(SwitchModeCard(index: 0, isRunning: true)), "Awaiting approval")
         XCTAssertEqual(SwitchModeCardCopy.approve, "Approve")
         XCTAssertEqual(SwitchModeCardCopy.stayInPlan, "Stay in Plan")
+        XCTAssertEqual(
+            SwitchModeCardCopy.implementAfterApprove,
+            "Plan approved. Implement it now (Ask mode — file edits wait in the composer)."
+        )
+        XCTAssertFalse(
+            SwitchModeCardCopy.implementAfterApprove.localizedCaseInsensitiveContains("review sheet")
+        )
         XCTAssertEqual(AskUserQuestionCardCopy.verb(AskUserQuestionCard(index: 0, isRunning: true, question: "Ship?")), "Asking")
         XCTAssertEqual(AskUserQuestionCardCopy.status(AskUserQuestionCard(index: 0, isRunning: false, question: "Ship?")), "Ship?")
         XCTAssertEqual(AskUserQuestionCardCopy.submit, "Submit")
