@@ -45,9 +45,15 @@ public protocol LoopWorkerDriving: Sendable {
 
 public struct LoopPlanner: Sendable {
     public var dissect: @Sendable (String) async -> [LoopTask]
+    /// Orchestrator turn text. `LOOP-CONTEXT-PERCENT` at 50 or more refreshes this loop.
+    public var orchestratorTurn: @Sendable (String) async -> String
 
-    public init(dissect: @escaping @Sendable (String) async -> [LoopTask]) {
+    public init(
+        dissect: @escaping @Sendable (String) async -> [LoopTask],
+        orchestratorTurn: @escaping @Sendable (String) async -> String = { _ in "" }
+    ) {
         self.dissect = dissect
+        self.orchestratorTurn = orchestratorTurn
     }
 }
 
@@ -96,9 +102,31 @@ public actor ProductCodingLoop {
         return found
     }
 
+    /// Handoff status for a session refresh. Nil when neither role rotated.
+    /// A non-nil line is the `.rotated` icon class. The words name the role.
+    public static func rotateStatusLine(orchestrator: Bool, worker: Bool) -> String? {
+        switch (orchestrator, worker) {
+        case (false, false):
+            return nil
+        case (true, false):
+            return "orchestrator handoff refreshed"
+        case (false, true):
+            return "worker handoff refreshed"
+        case (true, true):
+            return "orchestrator handoff refreshed; worker handoff refreshed"
+        }
+    }
+
+    /// Either role's refresh is the same icon class.
+    public static func showsRotated(orchestrator: Bool, worker: Bool) -> Bool {
+        rotateStatusLine(orchestrator: orchestrator, worker: worker) != nil
+    }
+
     public private(set) var phase: CodingLoopPhase = .idle
     /// True only after this submit respawned a worker for a finished task at 50 percent or more.
     public private(set) var workerRotated = false
+    /// True after `rotateSelf` in this submit. Cleared when the next submit starts.
+    public private(set) var orchestratorRotated = false
     public private(set) var sessionID: String = ""
     public let projectRoot: URL
 
@@ -136,7 +164,7 @@ public actor ProductCodingLoop {
 
     public func handoff() -> HandoffDocument { document }
 
-    /// Icon status for this loop. Mode off wins, then running, blocked, rotated, otherwise idle.
+    /// Icon status for this loop. Mode off wins, then running, blocked, either role's rotate, otherwise idle.
     public func iconStatus(mode: LoopSessionMode) -> LoopIconStatus {
         if !mode.enabled {
             return .off
@@ -147,7 +175,7 @@ public actor ProductCodingLoop {
         if document.tasks.contains(where: { $0.status == .blocked }) {
             return .blocked
         }
-        if workerRotated {
+        if Self.showsRotated(orchestrator: orchestratorRotated, worker: workerRotated) {
             return .rotated
         }
         return .idle
@@ -190,7 +218,9 @@ public actor ProductCodingLoop {
     /// A new human problem. Replaces the task list and runs it.
     public func submit(problem: String) async throws {
         workerRotated = false
+        orchestratorRotated = false
         let tasks = await planner.dissect(problem)
+        let orchestratorTurn = await planner.orchestratorTurn(problem)
         let parked = document.tasks
             .filter { $0.status == .open || $0.status == .inProgress }
             .map(\.id)
@@ -203,6 +233,9 @@ public actor ProductCodingLoop {
         document.findingsPointer = findingsPointerText()
         phase = .running
         try persistHandoff()
+        if let percent = Self.reportedContextPercent(in: orchestratorTurn), percent >= 50 {
+            try rotateSelf()
+        }
         try await driveOpenTasks()
     }
 
@@ -218,7 +251,11 @@ public actor ProductCodingLoop {
             }
         }
         if phase != .stopped {
-            document.statusLine = "awaiting a task"
+            if let line = Self.rotateStatusLine(orchestrator: orchestratorRotated, worker: workerRotated) {
+                document.statusLine = line
+            } else {
+                document.statusLine = "awaiting a task"
+            }
             phase = .awaitingTask
             try persistHandoff()
         }
@@ -274,9 +311,12 @@ public actor ProductCodingLoop {
                 }
                 try await respawnWorker()
                 continue
-            case .finished(let text) where text.contains("BLOCKED no model loaded"):
+            case .finished(let text) where LoopWorkerReport.isBlocked(text):
+                failures += 1
+                document.tasks[index].failureCount = failures
                 document.tasks[index].status = .blocked
-                try LoopStore.appendSession(paths: paths, id: sessionID, text: text + "\n")
+                let recorded = text.hasSuffix("\n") ? text : text + "\n"
+                try LoopStore.appendSession(paths: paths, id: sessionID, text: recorded)
                 try persistHandoff()
                 try rotateSessions()
                 return
@@ -302,6 +342,7 @@ public actor ProductCodingLoop {
                 if let percent = Self.reportedContextPercent(in: finishedText), percent >= 50 {
                     try await respawnWorker()
                     workerRotated = true
+                    try publishRotateStatus()
                 }
                 return
             }
@@ -380,7 +421,16 @@ public actor ProductCodingLoop {
         try rotateSessions()
         sessionID = try LoopStore.nextSessionID(paths: paths)
         exchanges = 0
-        document.statusLine = "orchestrator handoff refreshed"
+        orchestratorRotated = true
+        try publishRotateStatus()
+    }
+
+    /// Writes the shared rotate status for whichever flags are set.
+    private func publishRotateStatus() throws {
+        guard let line = Self.rotateStatusLine(orchestrator: orchestratorRotated, worker: workerRotated) else {
+            return
+        }
+        document.statusLine = line
         try persistHandoff()
     }
 

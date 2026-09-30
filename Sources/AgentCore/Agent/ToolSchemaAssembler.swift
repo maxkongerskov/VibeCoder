@@ -16,18 +16,20 @@ public enum LoopTurnRole: String, Sendable, Equatable {
 }
 
 /// Code-path denial for loop turns. A prompt does not enforce this.
+/// Orchestrator and worker see the same harness tool set as a
+/// user-facing agent turn. The composer permission chip, not this
+/// gate, decides Plan, Ask, Auto, and Full.
 public enum LoopToolGate {
     public static let taskToolNames: Set<String> = [
         "task", "get_task_output", "wait_tasks", "kill_task",
     ]
 
-    /// Orchestrator turns have no tools. User-facing and worker turns
-    /// keep coding tools and never receive the task-control tools.
+    /// Task-control tools stay off for every role so a turn cannot
+    /// spawn another agent loop. Every other harness tool is offered
+    /// to the user-facing chat, the worker, and the orchestrator.
     public static func denies(tool: String, role: LoopTurnRole) -> Bool {
         switch role {
-        case .orchestrator:
-            return true
-        case .userFacing, .worker:
+        case .userFacing, .worker, .orchestrator:
             return taskToolNames.contains(tool)
         }
     }

@@ -74,7 +74,7 @@ if [[ -f "$INFO_PLIST" ]]; then
   fi
 fi
 
-echo "▶ Archiving $SCHEME…"
+echo "▶ Archiving ${SCHEME}…"
 xcodebuild archive \
   -project "$PROJECT_DIR/App/VibeCoder.xcodeproj" \
   -scheme "$SCHEME" \

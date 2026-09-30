@@ -487,6 +487,29 @@ final class ChatViewModel: ObservableObject {
         Task { await persistConversationSnapshot(snapshot) }
     }
 
+    /// User prompt for a coding-loop send. Lands in the transcript immediately.
+    func postLoopUserPrompt(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        recordPrompt(trimmed)
+        conversation.messages.append(ChatMessage(role: .user, content: trimmed))
+        if let app, Self.isUntitled(conversation) {
+            let derived = Self.deriveTitle(from: trimmed)
+            if !derived.isEmpty {
+                app.renameConversation(id: conversation.id, to: derived)
+            }
+        }
+        persistConversation()
+    }
+
+    /// Orchestrator's reply after the worker finishes. Stays after the live row clears.
+    func postLoopOrchestratorReply(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        conversation.messages.append(ChatMessage(role: .assistant, content: trimmed))
+        persistConversation()
+    }
+
     /// Persist `snapshot` via ConversationPersistence (Ada P2). Sets idle statusLine on save failure.
     func persistConversationSnapshot(
         _ snapshot: Conversation,

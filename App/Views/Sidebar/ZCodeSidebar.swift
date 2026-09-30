@@ -130,9 +130,18 @@ struct ZCodeSidebar: View {
                 .opacity(0.4)
                 .padding(.horizontal, 8)
 
+            // ── Chat / Code. Code turns the loop on. ────────────
+            VStack(spacing: 1) {
+                ForEach(SidebarTab.workspaceTabs) { tab in
+                    navRow(tab)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+
             // ── Primary destinations ────────────────────────────
             VStack(spacing: 1) {
-                ForEach(primaryNav) { tab in
+                ForEach(primaryNav.filter { !$0.isWorkspaceTab }) { tab in
                     navRow(tab)
                 }
             }
@@ -162,7 +171,9 @@ struct ZCodeSidebar: View {
                     help: "Start a new task (⌘N)"
                 ) {
                     onNewConversation()
-                    selectedTab = .chat
+                    if !selectedTab.isWorkspaceTab {
+                        selectedTab = .chat
+                    }
                     recentsCollapsed = false
                 }
                 .padding(.horizontal, 6)

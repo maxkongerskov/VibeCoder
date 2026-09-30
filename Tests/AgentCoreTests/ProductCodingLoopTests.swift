@@ -79,6 +79,103 @@ final class ProductCodingLoopTests: XCTestCase {
         XCTAssertFalse(run.findings.contains("LOOP-CONTEXT-PERCENT"))
     }
 
+    func testOrchestratorContextAtFiftyRotatesSelfAndShowsRotated() async throws {
+        let run = try await runOrchestratorContext(meter: ProductCodingLoop.contextMeterLine(percent: 50))
+        XCTAssertEqual(run.notes, [
+            "T1 sc-002 refreshed absent worker sc-001",
+            "T2 sc-002 refreshed absent worker sc-001",
+        ])
+        XCTAssertEqual(run.spawnedIDs, ["sc-001"])
+        XCTAssertEqual(run.tasks.map(\.status), [.done, .done])
+        XCTAssertTrue(run.findings.contains("orch note sc-001"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: run.sessionOne.path))
+        XCTAssertTrue(run.orchestratorRotated)
+        XCTAssertFalse(run.workerRotated)
+        XCTAssertEqual(run.phase, .awaitingTask)
+        XCTAssertEqual(run.iconOn, .rotated)
+        XCTAssertEqual(run.iconOff, .off)
+        XCTAssertEqual(run.statusLine, "orchestrator handoff refreshed")
+        XCTAssertEqual(run.statusLine, ProductCodingLoop.rotateStatusLine(orchestrator: true, worker: false))
+        let firstPrompt = try XCTUnwrap(run.taskPrompts.first)
+        XCTAssertTrue(firstPrompt.contains("Session sc-002"))
+        XCTAssertTrue(firstPrompt.contains("Detail for session sc-001"))
+        XCTAssertTrue(run.taskPrompts.allSatisfy { $0.contains("Session sc-002") })
+
+        try await run.loop.submit(problem: "again")
+        let cleared = await run.loop.orchestratorRotated
+        var on = LoopSessionMode()
+        on.toggle()
+        let clearedIcon = await run.loop.iconStatus(mode: on)
+        let spawned = run.driver.spawned.map(\.id)
+        XCTAssertFalse(cleared)
+        XCTAssertEqual(clearedIcon, .idle)
+        XCTAssertEqual(spawned, ["sc-001"])
+    }
+
+    func testOrchestratorContextAtFortyNineDoesNotRotateSelf() async throws {
+        let run = try await runOrchestratorContext(meter: ProductCodingLoop.contextMeterLine(percent: 49))
+        XCTAssertEqual(run.notes, [
+            "T1 sc-001 working kept worker sc-001",
+            "T2 sc-001 working kept worker sc-001",
+        ])
+        XCTAssertEqual(run.spawnedIDs, ["sc-001"])
+        XCTAssertEqual(run.tasks.map(\.status), [.done, .done])
+        XCTAssertFalse(run.orchestratorRotated)
+        XCTAssertFalse(run.workerRotated)
+        XCTAssertEqual(run.iconOn, .idle)
+        XCTAssertEqual(run.iconOff, .off)
+        XCTAssertEqual(run.statusLine, "awaiting a task")
+        XCTAssertTrue(run.taskPrompts.allSatisfy { $0.contains("Session sc-001") })
+        XCTAssertFalse(run.findingsPointerAtPrompts.contains { $0.contains("orchestrator handoff refreshed") })
+        XCTAssertFalse(run.statusLine.contains("worker handoff refreshed"))
+    }
+
+    func testOrchestratorTurnWithoutMeterDoesNotRotateSelf() async throws {
+        let run = try await runOrchestratorContext(meter: nil)
+        XCTAssertEqual(run.notes, [
+            "T1 sc-001 working kept worker sc-001",
+            "T2 sc-001 working kept worker sc-001",
+        ])
+        XCTAssertEqual(run.spawnedIDs, ["sc-001"])
+        XCTAssertFalse(run.orchestratorRotated)
+        XCTAssertEqual(run.iconOn, .idle)
+        XCTAssertEqual(run.statusLine, "awaiting a task")
+        XCTAssertFalse(run.findings.contains("LOOP-CONTEXT-PERCENT"))
+        XCTAssertFalse(run.findings.contains("orch note sc-001"))
+    }
+
+    func testWorkerFiftyPercentStatusLineParallelsTheOrchestratorRotateLine() async throws {
+        let run = try await runTwoTasks(meter: ProductCodingLoop.contextMeterLine(percent: 50))
+        XCTAssertEqual(run.spawnedIDs, ["sc-001", "sc-002"])
+        XCTAssertEqual(run.workerIDs, ["sc-001", "sc-002"])
+        XCTAssertEqual(run.tasks.map(\.status), [.done, .done])
+        XCTAssertTrue(run.workerRotated)
+        XCTAssertFalse(run.orchestratorRotated)
+        XCTAssertEqual(run.iconOn, .rotated)
+        XCTAssertEqual(run.statusLine, "worker handoff refreshed")
+        XCTAssertEqual(run.statusLine, ProductCodingLoop.rotateStatusLine(orchestrator: false, worker: true))
+        XCTAssertFalse(run.statusLine.contains("orchestrator"))
+    }
+
+    func testBothContextRotatesKeepOneIconAndNameBothRoles() async throws {
+        let run = try await runOrchestratorContext(
+            meter: ProductCodingLoop.contextMeterLine(percent: 50),
+            workerMeter: ProductCodingLoop.contextMeterLine(percent: 50))
+        XCTAssertEqual(run.spawnedIDs, ["sc-001", "sc-003"])
+        XCTAssertEqual(run.tasks.map(\.status), [.done, .done])
+        XCTAssertTrue(run.orchestratorRotated)
+        XCTAssertTrue(run.workerRotated)
+        XCTAssertEqual(run.iconOn, .rotated)
+        XCTAssertEqual(run.iconOff, .off)
+        XCTAssertEqual(run.phase, .awaitingTask)
+        XCTAssertEqual(run.statusLine, "orchestrator handoff refreshed; worker handoff refreshed")
+        XCTAssertEqual(run.statusLine, ProductCodingLoop.rotateStatusLine(orchestrator: true, worker: true))
+        XCTAssertTrue(run.statusLine.contains("orchestrator handoff refreshed"))
+        XCTAssertTrue(run.statusLine.contains("worker handoff refreshed"))
+        let secondPrompt = try XCTUnwrap(run.taskPrompts.dropFirst().first)
+        XCTAssertTrue(secondPrompt.contains("Session sc-003"))
+    }
+
     func testSetupCreatesEmptyFilesAndDoesNotInventWork() async throws {
         let root = try tempRoot()
         let driver = ScriptedLoopDriver { _, _ in }
@@ -311,12 +408,111 @@ final class ProductCodingLoopTests: XCTestCase {
     }
 }
 
+private struct OrchestratorContextRun {
+    var loop: ProductCodingLoop
+    var driver: ScriptedLoopDriver
+    var taskPrompts: [String]
+    var notes: [String]
+    var spawnedIDs: [String]
+    var tasks: [LoopTask]
+    var findings: String
+    var findingsPointerAtPrompts: [String]
+    var iconOn: LoopIconStatus
+    var iconOff: LoopIconStatus
+    var orchestratorRotated: Bool
+    var workerRotated: Bool
+    var phase: CodingLoopPhase
+    var sessionOne: URL
+    var statusLine: String
+}
+
+private func runOrchestratorContext(meter: String?, workerMeter: String? = nil) async throws -> OrchestratorContextRun {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("coding-loop-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let tasks = [
+        LoopTask(id: "T1", severity: "high", path: root.path, goal: "first", status: .open),
+        LoopTask(id: "T2", severity: "low", path: root.path, goal: "second", status: .open),
+    ]
+    let notes = OrderBox()
+    let pointers = OrderBox()
+    let calls = CallBox()
+    let sessionOne = root.appendingPathComponent(".loop/findings.md.sc-001")
+    let driver = ScriptedLoopDriver { session, prompt in
+        guard prompt.contains("Task ") else { return }
+        let handoff = (try? String(
+            contentsOf: root.appendingPathComponent(".loop/handoff.md"),
+            encoding: .utf8)) ?? ""
+        pointers.add(handoff)
+        let which = prompt.contains("Task T1") ? "T1" : "T2"
+        let promptSession: String
+        if prompt.contains("Session sc-002") {
+            promptSession = "sc-002"
+        } else if prompt.contains("Session sc-001") {
+            promptSession = "sc-001"
+        } else {
+            promptSession = "other"
+        }
+        let refreshed = handoff.contains("orchestrator handoff refreshed") ? "refreshed" : "working"
+        let file = FileManager.default.fileExists(atPath: sessionOne.path) ? "kept" : "absent"
+        notes.add("\(which) \(promptSession) \(refreshed) \(file) worker \(session.id)")
+        if which == "T1", let workerMeter {
+            session.emit(.text(workerMeter + "\n"))
+        }
+        session.emit(.text("LOOP-TASK-DONE\n"))
+        session.emit(.finished)
+    }
+    let loop = try ProductCodingLoop(
+        projectRoot: root,
+        driver: driver,
+        planner: LoopPlanner(
+            dissect: { _ in tasks },
+            orchestratorTurn: { _ in
+                calls.value += 1
+                guard calls.value == 1, let meter else { return "" }
+                let paths = try? LoopStore.ensure(projectRoot: root)
+                if let paths {
+                    try? LoopStore.appendSession(paths: paths, id: "sc-001", text: "orch note sc-001\n")
+                }
+                return meter
+            }),
+        verifier: FixedVerifier(codes: [0]),
+        modelName: "TestModel",
+        now: { Date(timeIntervalSince1970: 1_780_000_000) })
+    try await loop.setup()
+    try await loop.submit(problem: "orchestrator context")
+    var on = LoopSessionMode()
+    on.toggle()
+    let handoff = HandoffDocument.parse(
+        try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
+    return OrchestratorContextRun(
+        loop: loop,
+        driver: driver,
+        taskPrompts: await loop.promptsSent().filter { $0.contains("ultracode") },
+        notes: notes.values,
+        spawnedIDs: driver.spawned.map(\.id),
+        tasks: handoff.tasks,
+        findings: try String(contentsOf: root.appendingPathComponent(".loop/findings.md"), encoding: .utf8),
+        findingsPointerAtPrompts: pointers.values,
+        iconOn: await loop.iconStatus(mode: on),
+        iconOff: await loop.iconStatus(mode: LoopSessionMode()),
+        orchestratorRotated: await loop.orchestratorRotated,
+        workerRotated: await loop.workerRotated,
+        phase: await loop.phase,
+        sessionOne: sessionOne,
+        statusLine: handoff.statusLine)
+}
+
 private struct TwoTaskRun {
     var workerIDs: [String]
     var spawnedIDs: [String]
     var tasks: [LoopTask]
     var findings: String
     var sessionOne: URL
+    var statusLine: String
+    var workerRotated: Bool
+    var orchestratorRotated: Bool
+    var iconOn: LoopIconStatus
 }
 
 private func runTwoTasks(meter: String?) async throws -> TwoTaskRun {
@@ -349,12 +545,18 @@ private func runTwoTasks(meter: String?) async throws -> TwoTaskRun {
     let handoff = HandoffDocument.parse(
         try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
     let findings = try String(contentsOf: root.appendingPathComponent(".loop/findings.md"), encoding: .utf8)
+    var on = LoopSessionMode()
+    on.toggle()
     return TwoTaskRun(
         workerIDs: seen.values,
         spawnedIDs: driver.spawned.map(\.id),
         tasks: handoff.tasks,
         findings: findings,
-        sessionOne: root.appendingPathComponent(".loop/findings.md.sc-001"))
+        sessionOne: root.appendingPathComponent(".loop/findings.md.sc-001"),
+        statusLine: handoff.statusLine,
+        workerRotated: await loop.workerRotated,
+        orchestratorRotated: await loop.orchestratorRotated,
+        iconOn: await loop.iconStatus(mode: on))
 }
 
 private final class FixedVerifier: LoopVerifying, @unchecked Sendable {
@@ -377,6 +579,10 @@ private final class FixedVerifier: LoopVerifying, @unchecked Sendable {
             command: "swift test",
             missingCommand: false)
     }
+}
+
+private final class CallBox: @unchecked Sendable {
+    var value = 0
 }
 
 private final class OrderBox: @unchecked Sendable {

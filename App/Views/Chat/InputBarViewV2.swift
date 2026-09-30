@@ -137,10 +137,10 @@ struct InputBarViewV2: View {
     private var loopStatusLabel: String {
         switch loopStatus {
         case .off: return "Loop off"
-        case .idle: return "Loop idle"
-        case .running: return "Loop running"
-        case .rotated: return "Loop rotated"
-        case .blocked: return "Loop blocked"
+        case .idle: return "Loop on · idle"
+        case .running: return "Loop on · running"
+        case .rotated: return "Loop on · rotated"
+        case .blocked: return "Loop on · blocked"
         }
     }
 

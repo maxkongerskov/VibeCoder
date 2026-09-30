@@ -15,6 +15,7 @@ import AgentCore
 
 struct ChatView: View {
     @ObservedObject var viewModel: ChatViewModel
+    var codeMode: Bool = false
     @EnvironmentObject var app: AppViewModel
     @State private var draftInput: String = ""
     @State private var showWorktreeReview: Bool = false
@@ -144,7 +145,10 @@ struct ChatView: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if codingLoop.mode.routesToOrchestrator {
-                        LoopProgressCard(projectRoot: loopProjectRoot)
+                        LoopProgressCard(
+                            projectRoot: codingLoop.armedFolder ?? loopProjectRoot,
+                            status: codingLoop.iconStatus
+                        )
                             .padding(.trailing, max(16, sideGutter))
                             .padding(.bottom, 176)
                     }
@@ -250,6 +254,26 @@ struct ChatView: View {
                 }
             } else {
                 elapsedSeconds = 0
+            }
+        }
+        .onChange(of: viewModel.conversation.modelID) { _, id in
+            codingLoop.noteComposerModel(id ?? app.selectedModelID)
+        }
+        .onChange(of: app.selectedModelID) { _, id in
+            codingLoop.noteComposerModel(viewModel.conversation.modelID ?? id)
+        }
+        .task(id: codeModeTaskID) {
+            await codingLoop.applyCodeMode(
+                codeMode,
+                app: app,
+                projectRoot: loopProjectRoot,
+                composerModelID: viewModel.conversation.modelID ?? app.selectedModelID)
+        }
+        .task(id: codingLoop.liveGeneration) {
+            guard codingLoop.hasLiveTurn else { return }
+            while !Task.isCancelled && codingLoop.hasLiveTurn {
+                codingLoop.pullLive()
+                try? await Task.sleep(nanoseconds: 50_000_000)
             }
         }
     }
@@ -466,7 +490,12 @@ struct ChatView: View {
                 thinkingEffort: $viewModel.thinkingEffort,
                 loopStatus: codingLoop.iconStatus,
                 onToggleLoop: {
-                    Task { await codingLoop.toggle(app: app, projectRoot: loopProjectRoot) }
+                    Task {
+                        await codingLoop.toggle(
+                            app: app,
+                            projectRoot: loopProjectRoot,
+                            composerModelID: viewModel.conversation.modelID ?? app.selectedModelID)
+                    }
                 }
             )
             .frame(maxWidth: .infinity)
@@ -882,7 +911,7 @@ struct ChatView: View {
                     let scaledFont: CGFloat = Theme.ChatLayout.bodyFontSize
                         * CGFloat(app.settings.chatFontScale)
                     let running = viewModel.isRunning
-                    let showBrandHero = Self.shouldShowEmptyBrandHero(
+                    let showBrandHero = codingLoop.liveMoment == nil && Self.shouldShowEmptyBrandHero(
                         messages: viewModel.conversation.messages,
                         isRunning: running,
                         streamingContent: viewModel.streamingContent,
@@ -935,6 +964,19 @@ struct ChatView: View {
                             running: running,
                             scaledFont: scaledFont
                         )
+                    }
+
+                    if let moment = codingLoop.liveMoment {
+                        LoopLiveTurnRow(
+                            moment: moment,
+                            text: Self.loopVisibleText(codingLoop.liveText),
+                            shell: app.shellApprovalCoordinatorService,
+                            patch: app.patchReviewCoordinator,
+                            plan: app.planApprovalCoordinator,
+                            question: app.userQuestionCoordinator
+                        )
+                        .id("loop-live")
+                        .padding(.top, Theme.ChatLayout.beforeAssistant)
                     }
 
                     if running {
@@ -1001,6 +1043,14 @@ struct ChatView: View {
                 // Instant follow while streaming — animated scroll fights the
                 // trackpad and makes the whole pane feel like it's bucking.
                 scrollToLatest(proxy: proxy, animated: false)
+            }
+            .onChange(of: codingLoop.liveText) { _, _ in
+                guard stickToBottom else { return }
+                scrollToLatest(proxy: proxy, animated: false)
+            }
+            .onChange(of: codingLoop.liveMoment) { _, moment in
+                guard stickToBottom else { return }
+                scrollToLatest(proxy: proxy, animated: moment == nil)
             }
             .onChange(of: viewModel.streamingReasoning) { _, _ in
                 guard stickToBottom else { return }
@@ -1095,7 +1145,9 @@ struct ChatView: View {
     /// - Last message is assistant → pin to bottom of the turn.
     private func scrollToLatest(proxy: ScrollViewProxy, animated: Bool = true) {
         let run: () -> Void = {
-            if viewModel.isRunning {
+            if codingLoop.liveMoment != nil {
+                proxy.scrollTo("loop-live", anchor: .bottom)
+            } else if viewModel.isRunning {
                 proxy.scrollTo("pending", anchor: .bottom)
             } else if let last = viewModel.conversation.messages.last(where: { $0.appearsInTranscript }) {
                 if last.role == .user {
@@ -1222,6 +1274,17 @@ struct ChatView: View {
             ?? app.openedProject?.url
     }
 
+    private var codeModeTaskID: String {
+        "\(codeMode)|\(loopProjectRoot?.path ?? "")"
+    }
+
+    static func loopVisibleText(_ raw: String) -> String {
+        raw.components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("LOOP-CONTEXT-PERCENT ") }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     // MARK: - Send
 
     private func handleSend() {
@@ -1248,6 +1311,71 @@ struct ChatView: View {
             isSending = false
             return
         }
+
+        if codingLoop.ownsComposer {
+            let outgoing: String
+            if case .expandToMessage(let expanded) = result {
+                outgoing = expanded
+            } else {
+                outgoing = text
+            }
+            let trimmed = outgoing.trimmingCharacters(in: .whitespacesAndNewlines)
+            if codingLoop.phase == .running || codingLoop.hasLiveTurn {
+                viewModel.statusLine = "Coding loop is working."
+                isSending = false
+                return
+            }
+            draftInput = ""
+            let existingRoot = loopProjectRoot
+            let composerModelID = viewModel.conversation.modelID ?? app.selectedModelID
+            Task { @MainActor in
+                defer { isSending = false }
+                viewModel.postLoopUserPrompt(trimmed)
+                let opening: LoopTranscriptMoment =
+                    (codingLoop.phase == .awaitingConfirmation && trimmed.lowercased() == "continue")
+                    ? .workerWorking
+                    : .orchestratorWorking
+                codingLoop.prepareVisibleTurn(composerModelID: composerModelID, moment: opening)
+                if !codingLoop.isArmed {
+                    let root: URL
+                    if let existingRoot {
+                        root = existingRoot
+                    } else {
+                        let fallback = FileManager.default.homeDirectoryForCurrentUser
+                            .appendingPathComponent("VibeCoder Projects/Default Workspace", isDirectory: true)
+                        do {
+                            try FileManager.default.createDirectory(
+                                at: fallback,
+                                withIntermediateDirectories: true)
+                        } catch {
+                            viewModel.statusLine = "Coding loop could not create a workspace."
+                            codingLoop.finishVisibleTurn()
+                            viewModel.postLoopOrchestratorReply("Coding loop could not create a workspace.")
+                            return
+                        }
+                        root = fallback
+                    }
+                    let armed = await codingLoop.arm(app: app, projectRoot: root)
+                    if !armed {
+                        viewModel.statusLine = "Coding loop could not start."
+                        codingLoop.finishVisibleTurn()
+                        viewModel.postLoopOrchestratorReply("Coding loop could not start.")
+                        return
+                    }
+                }
+                if codingLoop.phase == .awaitingConfirmation,
+                   trimmed.lowercased() == "continue" {
+                    await codingLoop.confirm()
+                } else {
+                    await codingLoop.submit(trimmed)
+                }
+                let reply = codingLoop.finishVisibleTurn()
+                viewModel.postLoopOrchestratorReply(
+                    reply.isEmpty ? "Orchestrator finished without a reply." : reply)
+            }
+            return
+        }
+
         if case .expandToMessage(let expanded) = result {
             draftInput = ""
             Task { @MainActor in
@@ -1256,24 +1384,6 @@ struct ChatView: View {
                     draftInput = text
                 }
                 isSending = false
-            }
-            return
-        }
-
-        if codingLoop.ownsComposer {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if codingLoop.phase == .running {
-                viewModel.statusLine = "Coding loop is working."
-                isSending = false
-                return
-            }
-            draftInput = ""
-            isSending = false
-            if codingLoop.phase == .awaitingConfirmation,
-               trimmed.lowercased() == "continue" {
-                Task { await codingLoop.confirm() }
-            } else {
-                Task { await codingLoop.submit(trimmed) }
             }
             return
         }
@@ -1452,14 +1562,42 @@ private struct PlanApprovalCardMount: View {
 
 private struct LoopProgressCard: View {
     let projectRoot: URL?
+    let status: LoopIconStatus
     @State private var document: HandoffDocument?
 
-    var body: some View {
-        Group {
-            if let document, Self.visible(document) {
-                card(document)
-            }
+    private var statusLabel: String {
+        switch status {
+        case .off: return "Loop off"
+        case .idle: return "Loop on · idle"
+        case .running: return "Loop on · running"
+        case .rotated: return "Loop on · rotated"
+        case .blocked: return "Loop on · blocked"
         }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(statusLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.primary)
+                Spacer(minLength: 8)
+                progressCount
+            }
+            progressPortion
+            taskList
+        }
+        .padding(10)
+        .frame(width: 280, alignment: .leading)
+        .background(Theme.Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.Palette.divider, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.16), radius: 8, y: 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
         .task(id: projectRoot?.path ?? "") {
             while !Task.isCancelled {
                 reload()
@@ -1468,10 +1606,63 @@ private struct LoopProgressCard: View {
         }
     }
 
-    private static func visible(_ document: HandoffDocument) -> Bool {
-        if !document.tasks.isEmpty { return true }
-        let status = document.statusLine.lowercased()
-        return status.contains("await") || status.contains("park") || status.contains("work")
+    @ViewBuilder
+    private var progressCount: some View {
+        if let document, document.totalCount > 0 {
+            Text("\(document.completedCount) done · \(document.blockedCount) blocked")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.Palette.secondary)
+        }
+    }
+
+    /// Filled portion of tasks done. An in-progress task fills half a step while the worker runs.
+    @ViewBuilder
+    private var progressPortion: some View {
+        let total = document?.totalCount ?? 0
+        let done = document?.completedCount ?? 0
+        let active = document?.tasks.filter { $0.status == .inProgress }.count ?? 0
+        if total > 0 {
+            let fraction = min(
+                1,
+                CGFloat(done) / CGFloat(total) + (active > 0 ? 0.5 / CGFloat(total) : 0))
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Theme.Palette.divider)
+                    Capsule()
+                        .fill(Theme.Palette.accent)
+                        .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction))
+                }
+            }
+            .frame(height: 6)
+            .accessibilityLabel("\(done) of \(total) filled")
+        }
+    }
+
+    @ViewBuilder
+    private var taskList: some View {
+        if let document, !document.tasks.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(document.cardLines) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            if line.linedOut {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(Theme.Palette.secondary)
+                            }
+                            Text(line.title)
+                                .font(.system(size: 12))
+                                .foregroundStyle(line.linedOut ? Theme.Palette.secondary : Theme.Palette.primary)
+                                .strikethrough(line.linedOut, color: Theme.Palette.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.leading, line.isSubitem ? 14 : 0)
+                    }
+                }
+            }
+            .frame(maxHeight: 220)
+        }
     }
 
     private func reload() {
@@ -1487,108 +1678,112 @@ private struct LoopProgressCard: View {
         document = HandoffDocument.parse(text)
     }
 
-    private func card(_ document: HandoffDocument) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Loop")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.Palette.primary)
-                Spacer(minLength: 8)
-                if document.totalCount > 0 {
-                    Text("\(document.completedCount) of \(document.totalCount)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.Palette.secondary)
-                }
-            }
-            if document.tasks.isEmpty {
-                Text(document.statusLine)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.Palette.secondary)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(document.cardLines) { line in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                if line.linedOut {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(Theme.Palette.secondary)
-                                }
-                                Text(line.title)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(line.linedOut ? Theme.Palette.secondary : Theme.Palette.primary)
-                                    .strikethrough(line.linedOut, color: Theme.Palette.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(.leading, line.isSubitem ? 14 : 0)
-                        }
-                    }
-                }
-                .frame(maxHeight: 220)
-            }
-        }
-        .padding(10)
-        .frame(width: 280, alignment: .leading)
-        .background(Theme.Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.Palette.divider, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.16), radius: 8, y: 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText(document))
-    }
-
-    private func accessibilityText(_ document: HandoffDocument) -> String {
+    private var accessibilityText: String {
+        guard let document, document.totalCount > 0 else { return statusLabel }
         let lines = document.cardLines.map(\.title).joined(separator: ", ")
-        if document.totalCount == 0 { return "Loop. \(document.statusLine)" }
-        return "Loop. \(document.completedCount) of \(document.totalCount). \(lines)"
+        return "\(statusLabel). \(document.completedCount) done. \(document.blockedCount) blocked. \(lines)"
     }
 }
 
 @MainActor
-final class CodingLoopHost: ObservableObject {
+private final class CodingLoopHost: ObservableObject {
     @Published private(set) var phase: CodingLoopPhase = .idle
     @Published private(set) var mode = LoopSessionMode()
     @Published private(set) var iconStatus: LoopIconStatus = .off
+    @Published private(set) var liveMoment: LoopTranscriptMoment?
+    @Published private(set) var liveText: String = ""
+    @Published private(set) var liveGeneration: Int = 0
     private var loop: ProductCodingLoop?
-    private var armedRoot: URL?
+    @Published private(set) var armedFolder: URL?
+    private let liveBox = LoopLiveBox()
+    private let modelBox = ComposerModelBox()
+
+    var isArmed: Bool { loop != nil }
+
+    var hasLiveTurn: Bool { liveMoment != nil }
 
     var ownsComposer: Bool {
-        guard mode.routesToOrchestrator else { return false }
-        switch phase {
-        case .awaitingTask, .awaitingConfirmation, .running:
-            return true
-        case .idle, .stopped:
-            return false
-        }
+        mode.routesToOrchestrator
     }
 
-    func arm(app: AppViewModel, projectRoot: URL) async {
-        guard armedRoot != projectRoot else { return }
-        armedRoot = projectRoot
+    func noteComposerModel(_ id: String?) {
+        modelBox.set(id)
+    }
+
+    func prepareVisibleTurn(composerModelID: String?, moment: LoopTranscriptMoment) {
+        modelBox.set(composerModelID)
+        liveBox.show(moment, text: "")
+        liveMoment = moment
+        liveText = ""
+        liveGeneration += 1
+    }
+
+    func pullLive() {
+        let snap = liveBox.snapshot()
+        if snap.moment != liveMoment { liveMoment = snap.moment }
+        if snap.text != liveText { liveText = snap.text }
+    }
+
+    func finishVisibleTurn() -> String {
+        let raw = liveBox.drainSettled()
+        liveMoment = nil
+        liveText = ""
+        return Self.visibleReply(raw)
+    }
+
+    func applyCodeMode(
+        _ codeMode: Bool,
+        app: AppViewModel,
+        projectRoot: URL?,
+        composerModelID: String?
+    ) async {
+        modelBox.set(composerModelID)
+        if codeMode != mode.routesToOrchestrator {
+            mode.toggle()
+        }
+        if mode.routesToOrchestrator, let projectRoot {
+            _ = await arm(app: app, projectRoot: projectRoot)
+        }
+        await refreshIconStatus()
+    }
+
+    func arm(app: AppViewModel, projectRoot: URL) async -> Bool {
+        guard armedFolder != projectRoot else { return loop != nil }
+        armedFolder = projectRoot
         let root = projectRoot
-        let model = await Self.resolveModel(app: app)
+        let live = liveBox
+        let models = modelBox
+        let model = await Self.resolveModel(app: app, composerModelID: models.get())
         let name = model?.displayName ?? "loaded"
         let driver = CallbackLoopDriver(modelName: name) { prompt in
             await Self.runTurn(
                 app: app,
                 projectRoot: root,
                 prompt: prompt,
-                role: LoopTurnRole.worker)
+                role: LoopTurnRole.worker,
+                composerModelID: models.get(),
+                live: live,
+                moment: .workerWorking)
         }
         let planner = LoopPlanner { problem in
             let raw = await Self.runTurn(
                 app: app,
                 projectRoot: root,
                 prompt: Self.dissectPrompt(problem, path: root.path),
-                role: LoopTurnRole.orchestrator)
-            return HandoffDocument.tasks(
+                role: LoopTurnRole.orchestrator,
+                composerModelID: models.get(),
+                live: live,
+                moment: .orchestratorWorking)
+            let tasks = HandoffDocument.tasks(
                 fromPlannerOutput: raw,
                 fallbackProblem: problem,
                 fallbackPath: root.path)
+            let plan = tasks.map { "\($0.id)  \($0.goal)" }.joined(separator: "\n")
+            live.show(.handingToWorker, text: plan.isEmpty ? raw : plan)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            return tasks
         }
+        var armed = false
         do {
             let created = try ProductCodingLoop(
                 projectRoot: root,
@@ -1599,20 +1794,26 @@ final class CodingLoopHost: ObservableObject {
             loop = created
             try await created.setup()
             phase = await created.phase
+            armed = true
         } catch {
             loop = nil
-            armedRoot = nil
+            armedFolder = nil
             phase = .idle
+            armed = false
         }
         await refreshIconStatus()
+        return armed
     }
 
     /// One click. Turning the mode on arms once for this project. Turning
     /// it off stops routing. Loop files already on disk stay there.
-    func toggle(app: AppViewModel, projectRoot: URL?) async {
+    func toggle(app: AppViewModel, projectRoot: URL?, composerModelID: String? = nil) async {
+        if let composerModelID {
+            modelBox.set(composerModelID)
+        }
         mode.toggle()
         if mode.routesToOrchestrator, let projectRoot {
-            await arm(app: app, projectRoot: projectRoot)
+            _ = await arm(app: app, projectRoot: projectRoot)
         }
         await refreshIconStatus()
     }
@@ -1645,43 +1846,69 @@ final class CodingLoopHost: ObservableObject {
         ProductCodingLoop.orchestratorPrompt(problem: problem, path: path)
     }
 
-    private static func resolveModel(app: AppViewModel) async -> ModelDescriptor? {
-        if let role = app.executingRole(), let model = await app.resolveRoleModel(for: role) {
-            return model
+    private static func visibleReply(_ raw: String) -> String {
+        ChatView.loopVisibleText(raw)
+    }
+
+    /// The composer picker. Loop turns do not consult two-model roles.
+    private static func resolveModel(app: AppViewModel, composerModelID: String?) async -> ModelDescriptor? {
+        let preferred = composerModelID ?? app.selectedModelID
+        guard let preferred, !preferred.isEmpty else { return nil }
+        if let cached = app.availableModels.first(where: { $0.id == preferred }) {
+            return cached
         }
         let models = (try? await app.currentBackend().listModels()) ?? []
-        if let id = app.selectedModelID {
-            return models.first { $0.id == id }
-        }
-        return nil
+        return models.first { $0.id == preferred }
     }
 
     private static func runTurn(
         app: AppViewModel,
         projectRoot: URL,
         prompt: String,
-        role: LoopTurnRole
+        role: LoopTurnRole,
+        composerModelID: String?,
+        live: LoopLiveBox,
+        moment: LoopTranscriptMoment
     ) async -> String {
-        guard let model = await resolveModel(app: app) else {
-            return "BLOCKED no model loaded"
+        live.show(moment, text: "")
+        guard let model = await resolveModel(app: app, composerModelID: composerModelID) else {
+            let blocked = "BLOCKED no model loaded"
+            if moment == .workerWorking {
+                live.appendSettled(blocked)
+            }
+            return blocked
         }
+        let mode = app.executionMode
+        var projectRoots = [projectRoot]
+        if let opened = app.openedProject?.url {
+            projectRoots.append(opened)
+        }
+        let resolvedSafeMode: SafeModeConfig? = mode.enablesSafeMode
+            ? app.settings.safeModeConfig(projectRoots: projectRoots)
+            : nil
+        let patchReviewer: PatchReviewer? = mode.enablesPatchReview
+            ? app.patchReviewCoordinator.makeReviewer()
+            : nil
+        let questionReviewer = app.userQuestionCoordinator.makeReviewer()
+        let planApprovalReviewer = app.planApprovalCoordinator.makeReviewer()
+        let shellApprover = app.shellApprovalCoordinatorService.makeCoordinator()
         var (config, sampling, _) = await AgentRunBootstrap.prepareChatRun(
             workerModel: model,
             settings: app.settings,
             store: ModelSettingsStore.shared,
             xcodeMCPLive: app.xcodeMCPLive,
-            headless: true,
-            safeMode: nil,
-            patchReviewer: nil,
-            userQuestionReviewer: nil,
-            planApprovalReviewer: nil,
-            shellApprovalCoordinator: nil,
+            headless: false,
+            safeMode: resolvedSafeMode,
+            patchReviewer: patchReviewer,
+            userQuestionReviewer: questionReviewer,
+            planApprovalReviewer: planApprovalReviewer,
+            shellApprovalCoordinator: shellApprover,
             orchestratorBrief: nil,
             thinking: nil,
             samplingOverride: nil,
-            executionMode: .edit)
-        config.loopTurnRole = role
-        let backend = app.executingRole().map { app.backend(for: $0) } ?? app.currentBackend()
+            executionMode: mode)
+        config = LoopHeadlessTurn.apply(to: config, role: role)
+        let backend = app.currentBackend()
         let definition = AgentDefinition(
             backend: backend,
             model: model,
@@ -1697,10 +1924,22 @@ final class CodingLoopHost: ObservableObject {
             ) { event in
                 if case .textDelta(let delta) = event {
                     box.add(delta)
+                    live.show(moment, text: box.value)
                 } else if case .assistantMessage(let message) = event, box.isEmpty {
                     box.add(message.content)
+                    live.show(moment, text: box.value)
                 } else if case .usage(let promptTokens, _) = event {
                     box.setPromptTokens(promptTokens)
+                } else if case .toolResult(_, let result) = event,
+                          result.isError || LoopWorkerReport.isBlocked(result.content) {
+                    if !box.isEmpty && !box.value.hasSuffix("\n") {
+                        box.add("\n")
+                    }
+                    box.add(result.content)
+                    if !result.content.hasSuffix("\n") {
+                        box.add("\n")
+                    }
+                    live.show(moment, text: box.value)
                 }
             }
         } catch {
@@ -1716,7 +1955,184 @@ final class CodingLoopHost: ObservableObject {
             }
             text += ProductCodingLoop.contextMeterLine(percent: percent) + "\n"
         }
-        return text.isEmpty ? "BLOCKED no model loaded" : text
+        if text.isEmpty { text = "BLOCKED no model loaded" }
+        if moment == .workerWorking {
+            live.appendSettled(text)
+        }
+        return text
+    }
+}
+
+private enum LoopTranscriptMoment: Equatable, Sendable {
+    case orchestratorWorking
+    case handingToWorker
+    case workerWorking
+
+    var isWorker: Bool { self == .workerWorking }
+
+    var isWorkingMoment: Bool {
+        self == .orchestratorWorking || self == .workerWorking
+    }
+}
+
+enum LoopLiveTurnCopy {
+    static let waitingForApproval = "waiting-for-approval"
+
+    static func approvalPending(shell: Bool, patch: Bool, plan: Bool, question: Bool) -> Bool {
+        shell || patch || plan || question
+    }
+
+    static func statusLine(isWorker: Bool, text: String, approvalPending: Bool) -> String? {
+        if LoopWorkerReport.isBlocked(text) { return "Blocked" }
+        if approvalPending { return waitingForApproval }
+        if isWorker { return "Working" }
+        return nil
+    }
+
+    static func animates(isWorkingMoment: Bool, text: String, approvalPending: Bool) -> Bool {
+        if LoopWorkerReport.isBlocked(text) || approvalPending { return false }
+        return isWorkingMoment
+    }
+}
+
+private final class ComposerModelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: String?
+
+    func set(_ id: String?) {
+        lock.lock()
+        self.id = id
+        lock.unlock()
+    }
+
+    func get() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return id
+    }
+}
+
+private final class LoopLiveBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var moment: LoopTranscriptMoment?
+    private var text: String = ""
+    private var settled: [String] = []
+
+    func show(_ moment: LoopTranscriptMoment, text: String) {
+        lock.lock()
+        self.moment = moment
+        self.text = text
+        lock.unlock()
+    }
+
+    func snapshot() -> (moment: LoopTranscriptMoment?, text: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (moment, text)
+    }
+
+    func appendSettled(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        settled.append(trimmed)
+        lock.unlock()
+    }
+
+    func drainSettled() -> String {
+        lock.lock()
+        let joined = settled.joined(separator: "\n\n")
+        settled.removeAll()
+        moment = nil
+        text = ""
+        lock.unlock()
+        return joined
+    }
+}
+
+private struct LoopLiveTurnRow: View {
+    let moment: LoopTranscriptMoment
+    let text: String
+    @ObservedObject var shell: ShellApprovalCoordinatorService
+    @ObservedObject var patch: PatchReviewCoordinator
+    @ObservedObject var plan: PlanApprovalCoordinator
+    @ObservedObject var question: UserQuestionCoordinator
+
+    private var title: String {
+        switch moment {
+        case .orchestratorWorking: return "Orchestrator"
+        case .handingToWorker: return "Handing the task to the worker"
+        case .workerWorking: return "Worker"
+        }
+    }
+
+    private var approvalPending: Bool {
+        LoopLiveTurnCopy.approvalPending(
+            shell: shell.pending != nil || shell.queuedCount > 0,
+            patch: patch.pendingBatch != nil || patch.queuedCount > 0,
+            plan: plan.pendingPlan != nil,
+            question: question.pendingQuestion != nil)
+    }
+
+    private var showsBlock: Bool {
+        LoopWorkerReport.isBlocked(text)
+    }
+
+    private var statusLine: String? {
+        LoopLiveTurnCopy.statusLine(
+            isWorker: moment.isWorker,
+            text: text,
+            approvalPending: approvalPending)
+    }
+
+    private var animates: Bool {
+        if showsBlock { return false }
+        return LoopLiveTurnCopy.animates(
+            isWorkingMoment: moment.isWorkingMoment,
+            text: text,
+            approvalPending: approvalPending)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animates)) { context in
+                let speed = moment == .workerWorking ? 6.0 : 2.8
+                let t = context.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 4) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let wave = animates ? sin(t * speed + Double(index) * 0.9) : 0
+                        Circle()
+                            .fill(Theme.Palette.accent)
+                            .frame(width: moment == .workerWorking ? 8 : 6, height: moment == .workerWorking ? 8 : 6)
+                            .offset(y: CGFloat(wave) * (moment == .workerWorking ? -5 : -2))
+                            .opacity(animates ? 0.35 + 0.65 * (wave + 1) / 2 : 0.9)
+                    }
+                }
+                .frame(width: 32, height: 18)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.accent)
+                if let statusLine {
+                    Text(statusLine)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.Palette.secondary)
+                }
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.Palette.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityLabel(statusLine.map { "\(title). \($0)" } ?? title)
     }
 }
 

@@ -146,8 +146,8 @@ public actor AgentLoop {
 
         /// Who this turn is. Chat stays user-facing. The product coding
         /// loop sets orchestrator on the planner turn and worker on the
-        /// implementation turn. The assembler reads this; orchestrator
-        /// turns already receive an empty tool list.
+        /// implementation turn. Both roles receive the harness tool set.
+        /// The composer execution mode still gates each call.
         public var loopTurnRole: LoopTurnRole
 
         public init(maxIterations: Int = 30, stallWindow: Int = 3,

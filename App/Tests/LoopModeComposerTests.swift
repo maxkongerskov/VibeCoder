@@ -6,15 +6,22 @@
 //
 
 import XCTest
+@testable import VibeCoderApp
 
 final class LoopModeComposerTests: XCTestCase {
 
     func testComposerIconLabelsAndPlacement() throws {
         let bar = try appSource("Views/Chat/InputBarViewV2.swift")
         XCTAssertTrue(bar.contains("arrow.triangle.2.circlepath"))
-        for label in ["Loop off", "Loop idle", "Loop running", "Loop rotated", "Loop blocked"] {
+        for label in ["Loop off", "Loop on · idle", "Loop on · running", "Loop on · rotated", "Loop on · blocked"] {
             XCTAssertTrue(bar.contains("\"\(label)\""), label)
         }
+        for retired in ["Loop idle", "Loop running", "Loop rotated", "Loop blocked"] {
+            XCTAssertFalse(bar.contains("\"\(retired)\""), "retired label \(retired)")
+        }
+        XCTAssertTrue(
+            bar.contains("loopStatus == .off ? Theme.Palette.secondary : Theme.Palette.accent"),
+            "the icon stays accent-colored whenever the mode is on")
         guard let toggle = bar.range(of: "ChatAgentModeToggle(chatMode: chatModeBinding)") else {
             XCTFail("ChatAgentModeToggle call site missing")
             return
@@ -47,11 +54,37 @@ final class LoopModeComposerTests: XCTestCase {
             return
         }
         let body = String(rest[..<arm.lowerBound])
-        XCTAssertTrue(body.contains("routesToOrchestrator"), "ownsComposer must be gated by routesToOrchestrator")
-        XCTAssertTrue(body.contains(".awaitingTask"))
-        XCTAssertTrue(body.contains(".awaitingConfirmation"))
-        XCTAssertTrue(body.contains(".running"))
+        XCTAssertTrue(body.contains("mode.routesToOrchestrator"), "ownsComposer returns mode.routesToOrchestrator")
+        XCTAssertFalse(body.contains("phase"), "ownsComposer must not consult phase")
+        XCTAssertFalse(body.contains(".awaitingTask"), "ownsComposer must not require .awaitingTask")
+        XCTAssertFalse(body.contains(".awaitingConfirmation"), "ownsComposer must not require .awaitingConfirmation")
+        XCTAssertFalse(body.contains(".running"), "ownsComposer must not require .running")
         XCTAssertTrue(chat.contains("LoopSessionMode()"), "CodingLoopHost starts off")
+    }
+
+    func testHandleSendArmsThenSubmitsBeforeNormalAgent() throws {
+        let chat = try appSource("Views/ChatView.swift")
+        let send = region(chat, from: "private func handleSend()", to: "private func renderMarkdown()")
+        XCTAssertFalse(send.isEmpty, "handleSend missing")
+        XCTAssertTrue(send.contains("ownsComposer"), "mode on owns the composer")
+        XCTAssertTrue(send.contains("isArmed"), "arm only when the loop is not armed yet")
+        XCTAssertTrue(send.contains("arm("))
+        XCTAssertTrue(send.contains("submit("))
+        XCTAssertTrue(send.contains("homeDirectoryForCurrentUser"), "fallback directory is under the home folder")
+        XCTAssertTrue(send.contains("\"VibeCoder Projects/Default Workspace\""))
+        XCTAssertTrue(send.contains("createDirectory"), "create the fallback directory when it is missing")
+        XCTAssertTrue(send.contains("statusLine"), "an arm failure is a status line")
+        guard let arm = send.range(of: "arm("), let normal = send.range(of: "viewModel.send") else {
+            XCTFail("handleSend must arm and must still contain viewModel.send after the mode-on return")
+            return
+        }
+        XCTAssertTrue(
+            send.distance(from: send.startIndex, to: arm.lowerBound)
+                < send.distance(from: send.startIndex, to: normal.lowerBound),
+            "the mode-on path arms before viewModel.send")
+        let between = String(send[arm.upperBound..<normal.lowerBound])
+        XCTAssertTrue(between.contains("submit"), "arm, then submit")
+        XCTAssertTrue(between.contains("return"), "mode on returns before viewModel.send")
     }
 
     func testPlannerIsOrchestratorAndWorkerIsWorker() throws {
@@ -89,6 +122,129 @@ final class LoopModeComposerTests: XCTestCase {
         XCTAssertTrue(overlay.contains("routesToOrchestrator"))
         XCTAssertTrue(overlay.contains("LoopProgressCard"))
         XCTAssertTrue(chat.contains(".loop/handoff.md"))
+
+        let card = region(chat, from: "private struct LoopProgressCard", to: "final class CodingLoopHost")
+        XCTAssertFalse(card.isEmpty, "LoopProgressCard missing")
+        XCTAssertTrue(card.contains(".loop/handoff.md"), "a handoff is still read")
+        XCTAssertTrue(card.contains("cardLines"), "a handoff still lists the tasks")
+        for label in ["Loop on · idle", "Loop on · running", "Loop on · rotated", "Loop on · blocked"] {
+            XCTAssertTrue(card.contains("\"\(label)\""), label)
+        }
+        guard let bodyStart = card.range(of: "var body: some View") else {
+            XCTFail("LoopProgressCard body missing")
+            return
+        }
+        let head = String(card[bodyStart.lowerBound...].prefix(900))
+        XCTAssertTrue(head.contains("Theme.Palette.surface"), "the card is visible as soon as it is mounted")
+        XCTAssertFalse(head.contains("if let document"), "a missing handoff must not hide the card")
+        XCTAssertFalse(head.contains("Self.visible"), "a missing handoff must not hide the card")
+    }
+
+    func testProgressCardReadsArmedFolder() throws {
+        let chat = try appSource("Views/ChatView.swift")
+        let overlay = region(chat, from: ".overlay(alignment: .bottomTrailing)", to: "onChange(of: codingLoop.phase)")
+        XCTAssertTrue(overlay.contains("LoopProgressCard"))
+        XCTAssertTrue(overlay.contains("codingLoop.armedFolder"), "LoopProgressCard receives the armed folder")
+        guard let armed = overlay.range(of: "armedFolder"),
+              let fallback = overlay.range(of: "loopProjectRoot") else {
+            XCTFail("pass the armed folder, and use loopProjectRoot only when nothing is armed yet")
+            return
+        }
+        XCTAssertTrue(
+            overlay.distance(from: overlay.startIndex, to: armed.lowerBound)
+                < overlay.distance(from: overlay.startIndex, to: fallback.lowerBound),
+            "loopProjectRoot is only the fallback")
+        XCTAssertTrue(overlay.contains("??"))
+        guard let host = chat.range(of: "final class CodingLoopHost") else {
+            XCTFail("CodingLoopHost missing")
+            return
+        }
+        let hostHead = String(chat[host.lowerBound...].prefix(800))
+        XCTAssertTrue(hostHead.contains("var armedFolder"), "CodingLoopHost publishes the armed folder")
+    }
+
+    func testCodeModeTurnsLoopOn() throws {
+        let chat = try appSource("Views/ChatView.swift")
+        guard let decl = chat.range(of: "struct ChatView: View") else {
+            XCTFail("ChatView missing")
+            return
+        }
+        let head = String(chat[decl.lowerBound...].prefix(600))
+        XCTAssertTrue(
+            head.contains("codeMode: Bool = false"),
+            "ChatView accepts codeMode, default false")
+        guard let apply = chat.range(of: "func applyCodeMode(") else {
+            XCTFail("when codeMode is true the loop mode is turned on")
+            return
+        }
+        let body = String(chat[apply.lowerBound...].prefix(600))
+        XCTAssertTrue(body.contains("codeMode"))
+        XCTAssertTrue(body.contains("routesToOrchestrator"))
+        XCTAssertTrue(body.contains("mode.toggle()"), "code mode turns the loop mode on")
+    }
+
+    func testLiveRowShowsWaitingForApprovalInsteadOfWorking() throws {
+        XCTAssertEqual(
+            LoopLiveTurnCopy.statusLine(isWorker: true, text: "fetching", approvalPending: true),
+            "waiting-for-approval")
+        XCTAssertFalse(
+            LoopLiveTurnCopy.animates(isWorkingMoment: true, text: "fetching", approvalPending: true),
+            "a pending approval does not keep the working animation")
+        XCTAssertEqual(
+            LoopLiveTurnCopy.statusLine(isWorker: false, text: "", approvalPending: true),
+            "waiting-for-approval",
+            "an orchestrator approval is the same waiting row")
+        XCTAssertFalse(
+            LoopLiveTurnCopy.animates(isWorkingMoment: true, text: "", approvalPending: true))
+        XCTAssertEqual(
+            LoopLiveTurnCopy.statusLine(isWorker: true, text: "still going", approvalPending: false),
+            "Working")
+        XCTAssertTrue(
+            LoopLiveTurnCopy.animates(isWorkingMoment: true, text: "still going", approvalPending: false))
+        XCTAssertNil(
+            LoopLiveTurnCopy.statusLine(isWorker: false, text: "planning", approvalPending: false))
+
+        let denied = "Permission denied: User denied 'run_shell': Auto mode requires approval"
+        XCTAssertEqual(
+            LoopLiveTurnCopy.statusLine(isWorker: true, text: denied, approvalPending: false),
+            "Blocked")
+        XCTAssertEqual(
+            LoopLiveTurnCopy.statusLine(isWorker: true, text: denied, approvalPending: true),
+            "Blocked",
+            "a denial stays Blocked")
+        XCTAssertFalse(
+            LoopLiveTurnCopy.animates(isWorkingMoment: true, text: denied, approvalPending: false))
+        XCTAssertEqual(
+            LoopLiveTurnCopy.statusLine(
+                isWorker: true,
+                text: "BLOCKED no network egress",
+                approvalPending: false),
+            "Blocked")
+
+        XCTAssertTrue(LoopLiveTurnCopy.approvalPending(shell: true, patch: false, plan: false, question: false))
+        XCTAssertTrue(LoopLiveTurnCopy.approvalPending(shell: false, patch: true, plan: false, question: false))
+        XCTAssertTrue(LoopLiveTurnCopy.approvalPending(shell: false, patch: false, plan: true, question: false))
+        XCTAssertTrue(LoopLiveTurnCopy.approvalPending(shell: false, patch: false, plan: false, question: true))
+        XCTAssertFalse(LoopLiveTurnCopy.approvalPending(shell: false, patch: false, plan: false, question: false))
+
+        let chat = try appSource("Views/ChatView.swift")
+        let call = region(chat, from: "LoopLiveTurnRow(", to: ".id(\"loop-live\")")
+        XCTAssertTrue(call.contains("shellApprovalCoordinatorService"), "shell approval reaches the live row")
+        XCTAssertTrue(call.contains("patchReviewCoordinator"), "patch approval reaches the live row")
+        XCTAssertTrue(call.contains("planApprovalCoordinator"), "plan approval reaches the live row")
+        XCTAssertTrue(call.contains("userQuestionCoordinator"), "question approval reaches the live row")
+        let row = region(chat, from: "private struct LoopLiveTurnRow", to: "private final class TextBox")
+        XCTAssertTrue(row.contains("@ObservedObject"), "the row observes the approval coordinators")
+        XCTAssertTrue(row.contains("shell.pending"))
+        XCTAssertTrue(row.contains("pendingBatch"))
+        XCTAssertTrue(row.contains("pendingPlan"))
+        XCTAssertTrue(row.contains("pendingQuestion"))
+        XCTAssertTrue(row.contains("LoopLiveTurnCopy.statusLine"))
+        XCTAssertTrue(row.contains("LoopLiveTurnCopy.approvalPending"))
+        XCTAssertTrue(row.contains("LoopLiveTurnCopy.animates"))
+        XCTAssertTrue(row.contains("showsBlock"))
+        XCTAssertTrue(row.contains("LoopWorkerReport.isBlocked"))
+        XCTAssertTrue(chat.contains("\"waiting-for-approval\""))
     }
 
     private func closureCallsArm(_ source: String, marker: String) -> Bool {

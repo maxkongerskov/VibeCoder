@@ -21,8 +21,8 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     var id: Self { self }
 
     /// Primary workspace modes shown first in the sidebar.
-    /// Chat only — Code mode removed (inline edit cards in Chat).
-    static let workspaceTabs: [SidebarTab] = [.chat]
+    /// Code turns the coding loop on for the chat under the composer.
+    static let workspaceTabs: [SidebarTab] = [.chat, .code]
 
     /// Tabs offered in the main sidebar nav (excludes legacy `.code`).
     /// Cluster is EXO-only — see `sidebarTabs(for:)`.

@@ -330,6 +330,184 @@ final class LoopIconStatusTests: XCTestCase {
         XCTAssertEqual(missingOn, .blocked)
         XCTAssertEqual(missingOff, .off)
     }
+
+    func testOrchestratorContextAtFiftyShowsRotated() async throws {
+        let on = modeOn()
+        let root = try tempRoot()
+        let tasks = [LoopTask(id: "T1", severity: "high", path: root.path, goal: "first", status: .open)]
+        let loop = try makeLoop(
+            root: root,
+            tasks: tasks,
+            driver: ScriptedLoopDriver { session, prompt in
+                guard prompt.contains("Task ") else { return }
+                session.emit(.text("LOOP-TASK-DONE\n"))
+                session.emit(.finished)
+            },
+            verifier: FixedVerifier(codes: [0]),
+            orchestratorTurn: { _ in ProductCodingLoop.contextMeterLine(percent: 50) })
+        try await loop.setup()
+        try await loop.submit(problem: "orch fifty")
+        let orchestratorRotated = await loop.orchestratorRotated
+        let workerRotated = await loop.workerRotated
+        let phase = await loop.phase
+        let onStatus = await loop.iconStatus(mode: on)
+        let offStatus = await loop.iconStatus(mode: LoopSessionMode())
+        XCTAssertTrue(orchestratorRotated)
+        XCTAssertFalse(workerRotated)
+        XCTAssertEqual(phase, .awaitingTask)
+        XCTAssertEqual(onStatus, .rotated)
+        XCTAssertEqual(offStatus, .off)
+    }
+
+    func testBlockedBeatsOrchestratorContextRotate() async throws {
+        let on = modeOn()
+        let root = try tempRoot()
+        let tasks = [LoopTask(id: "T1", severity: "high", path: root.path, goal: "fix", status: .open)]
+        let loop = try makeLoop(
+            root: root,
+            tasks: tasks,
+            driver: ScriptedLoopDriver { session, prompt in
+                guard prompt.contains("Task ") else { return }
+                session.emit(.text("LOOP-TASK-DONE\n"))
+                session.emit(.finished)
+            },
+            verifier: FixedVerifier(codes: [7, 7, 7]),
+            orchestratorTurn: { _ in ProductCodingLoop.contextMeterLine(percent: 50) })
+        try await loop.setup()
+        try await loop.submit(problem: "orch fifty then block")
+        let orchestratorRotated = await loop.orchestratorRotated
+        let statuses = await loop.handoff().tasks.map(\.status)
+        let onStatus = await loop.iconStatus(mode: on)
+        let offStatus = await loop.iconStatus(mode: LoopSessionMode())
+        XCTAssertTrue(orchestratorRotated)
+        XCTAssertEqual(statuses, [.blocked])
+        XCTAssertEqual(onStatus, .blocked)
+        XCTAssertEqual(offStatus, .off)
+    }
+
+    func testOrchestratorContextAtFortyNineStaysIdle() async throws {
+        let on = modeOn()
+        let root = try tempRoot()
+        let tasks = twoTasks(root: root)
+        let loop = try makeLoop(
+            root: root,
+            tasks: tasks,
+            driver: ScriptedLoopDriver { session, prompt in
+                guard prompt.contains("Task ") else { return }
+                session.emit(.text("LOOP-TASK-DONE\n"))
+                session.emit(.finished)
+            },
+            verifier: FixedVerifier(codes: [0]),
+            orchestratorTurn: { _ in ProductCodingLoop.contextMeterLine(percent: 49) })
+        try await loop.setup()
+        try await loop.submit(problem: "orch forty nine")
+        let orchestratorRotated = await loop.orchestratorRotated
+        let workerRotated = await loop.workerRotated
+        let status = await loop.iconStatus(mode: on)
+        XCTAssertFalse(orchestratorRotated)
+        XCTAssertFalse(workerRotated)
+        XCTAssertEqual(status, .idle)
+    }
+
+    func testContextRotateSignalsShareTheRotatedIconAndDistinctStatusLines() async throws {
+        let on = modeOn()
+        let off = LoopSessionMode()
+
+        let workerRoot = try tempRoot()
+        let workerLoop = try makeLoop(
+            root: workerRoot,
+            tasks: twoTasks(root: workerRoot),
+            driver: ScriptedLoopDriver { session, prompt in
+                guard prompt.contains("Task ") else { return }
+                if prompt.contains("Task T1") {
+                    session.emit(.text(ProductCodingLoop.contextMeterLine(percent: 50) + "\n"))
+                }
+                session.emit(.text("LOOP-TASK-DONE\n"))
+                session.emit(.finished)
+            },
+            verifier: FixedVerifier(codes: [0, 0]))
+        try await workerLoop.setup()
+        try await workerLoop.submit(problem: "worker fifty")
+        let workerIcon = await workerLoop.iconStatus(mode: on)
+        let workerOff = await workerLoop.iconStatus(mode: off)
+        let workerStatus = await workerLoop.handoff().statusLine
+        let workerFlag = await workerLoop.workerRotated
+        let workerOrchFlag = await workerLoop.orchestratorRotated
+
+        let orchRoot = try tempRoot()
+        let orchLoop = try makeLoop(
+            root: orchRoot,
+            tasks: [LoopTask(id: "T1", severity: "high", path: orchRoot.path, goal: "first", status: .open)],
+            driver: ScriptedLoopDriver { session, prompt in
+                guard prompt.contains("Task ") else { return }
+                session.emit(.text("LOOP-TASK-DONE\n"))
+                session.emit(.finished)
+            },
+            verifier: FixedVerifier(codes: [0]),
+            orchestratorTurn: { _ in ProductCodingLoop.contextMeterLine(percent: 50) })
+        try await orchLoop.setup()
+        try await orchLoop.submit(problem: "orch fifty")
+        let orchIcon = await orchLoop.iconStatus(mode: on)
+        let orchOff = await orchLoop.iconStatus(mode: off)
+        let orchStatus = await orchLoop.handoff().statusLine
+        let orchFlag = await orchLoop.orchestratorRotated
+        let orchWorkerFlag = await orchLoop.workerRotated
+
+        let bothRoot = try tempRoot()
+        let bothLoop = try makeLoop(
+            root: bothRoot,
+            tasks: twoTasks(root: bothRoot),
+            driver: ScriptedLoopDriver { session, prompt in
+                guard prompt.contains("Task ") else { return }
+                if prompt.contains("Task T1") {
+                    session.emit(.text(ProductCodingLoop.contextMeterLine(percent: 50) + "\n"))
+                }
+                session.emit(.text("LOOP-TASK-DONE\n"))
+                session.emit(.finished)
+            },
+            verifier: FixedVerifier(codes: [0, 0]),
+            orchestratorTurn: { _ in
+                let paths = try? LoopStore.ensure(projectRoot: bothRoot)
+                if let paths {
+                    try? LoopStore.appendSession(paths: paths, id: "sc-001", text: "orch note sc-001\n")
+                }
+                return ProductCodingLoop.contextMeterLine(percent: 50)
+            })
+        try await bothLoop.setup()
+        try await bothLoop.submit(problem: "both fifty")
+        let bothIcon = await bothLoop.iconStatus(mode: on)
+        let bothOff = await bothLoop.iconStatus(mode: off)
+        let bothStatus = await bothLoop.handoff().statusLine
+        let bothWorker = await bothLoop.workerRotated
+        let bothOrch = await bothLoop.orchestratorRotated
+
+        XCTAssertEqual(workerIcon, .rotated)
+        XCTAssertEqual(orchIcon, .rotated)
+        XCTAssertEqual(bothIcon, .rotated)
+        XCTAssertEqual(workerIcon, orchIcon)
+        XCTAssertEqual(bothIcon, workerIcon)
+        XCTAssertEqual(workerOff, .off)
+        XCTAssertEqual(orchOff, .off)
+        XCTAssertEqual(bothOff, .off)
+        XCTAssertTrue(workerFlag)
+        XCTAssertFalse(workerOrchFlag)
+        XCTAssertTrue(orchFlag)
+        XCTAssertFalse(orchWorkerFlag)
+        XCTAssertTrue(bothWorker)
+        XCTAssertTrue(bothOrch)
+        XCTAssertEqual(workerStatus, "worker handoff refreshed")
+        XCTAssertEqual(orchStatus, "orchestrator handoff refreshed")
+        XCTAssertNotEqual(workerStatus, orchStatus)
+        XCTAssertEqual(bothStatus, "orchestrator handoff refreshed; worker handoff refreshed")
+        XCTAssertEqual(workerStatus, ProductCodingLoop.rotateStatusLine(orchestrator: false, worker: true))
+        XCTAssertEqual(orchStatus, ProductCodingLoop.rotateStatusLine(orchestrator: true, worker: false))
+        XCTAssertEqual(bothStatus, ProductCodingLoop.rotateStatusLine(orchestrator: true, worker: true))
+        XCTAssertNil(ProductCodingLoop.rotateStatusLine(orchestrator: false, worker: false))
+        XCTAssertTrue(ProductCodingLoop.showsRotated(orchestrator: false, worker: true))
+        XCTAssertTrue(ProductCodingLoop.showsRotated(orchestrator: true, worker: false))
+        XCTAssertTrue(ProductCodingLoop.showsRotated(orchestrator: true, worker: true))
+        XCTAssertFalse(ProductCodingLoop.showsRotated(orchestrator: false, worker: false))
+    }
 }
 
 private func modeOn() -> LoopSessionMode {
@@ -356,12 +534,13 @@ private func makeLoop(
     root: URL,
     tasks: [LoopTask],
     driver: ScriptedLoopDriver,
-    verifier: FixedVerifier
+    verifier: FixedVerifier,
+    orchestratorTurn: @escaping @Sendable (String) async -> String = { _ in "" }
 ) throws -> ProductCodingLoop {
     try ProductCodingLoop(
         projectRoot: root,
         driver: driver,
-        planner: LoopPlanner { _ in tasks },
+        planner: LoopPlanner(dissect: { _ in tasks }, orchestratorTurn: orchestratorTurn),
         verifier: verifier,
         modelName: "TestModel",
         now: { Date(timeIntervalSince1970: 1_780_000_000) })

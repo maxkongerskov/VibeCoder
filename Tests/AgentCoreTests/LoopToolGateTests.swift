@@ -57,24 +57,43 @@ final class LoopToolGateTests: XCTestCase {
         XCTAssertFalse(LoopToolGate.denies(tool: "write_file", role: .worker))
     }
 
-    func testOrchestratorSchemasAreEmpty() async {
+    func testOrchestratorAndWorkerShareTheHarnessToolSet() async {
         await ToolRegistry.shared.registerBuiltins()
         let config = AgentLoop.Configuration(disabledToolNames: [])
         let injected = ToolSchema(
             name: "task",
             description: "injected task tool",
             parameters: .init(properties: [:]))
-        let schemas = await ToolSchemaAssembler.baseSchemas(
+        let harnessTools = [
+            "write_file", "edit_file", "apply_patch", "run_shell", "web_search", "fetch_url",
+        ]
+        let orchestrator = await ToolSchemaAssembler.baseSchemas(
             registry: .shared,
             conversation: Conversation(),
             config: config,
             mcpSchemas: [injected],
             role: .orchestrator)
-        XCTAssertTrue(schemas.isEmpty)
-        XCTAssertTrue(LoopToolGate.denies(tool: "write_file", role: .orchestrator))
-        XCTAssertTrue(LoopToolGate.denies(tool: "edit_file", role: .orchestrator))
-        XCTAssertTrue(LoopToolGate.denies(tool: "run_shell", role: .orchestrator))
-        XCTAssertTrue(LoopToolGate.denies(tool: "task", role: .orchestrator))
+        let worker = await ToolSchemaAssembler.baseSchemas(
+            registry: .shared,
+            conversation: Conversation(),
+            config: config,
+            mcpSchemas: [injected],
+            role: .worker)
+        let orchestratorNames = Set(orchestrator.map(\.name))
+        let workerNames = Set(worker.map(\.name))
+        XCTAssertFalse(orchestrator.isEmpty, "the orchestrator tool list is not empty")
+        XCTAssertFalse(worker.isEmpty, "the worker tool list is not empty")
+        XCTAssertEqual(orchestratorNames, workerNames, "tools are not given only to the worker")
+        for tool in harnessTools {
+            XCTAssertTrue(orchestratorNames.contains(tool), tool)
+            XCTAssertTrue(workerNames.contains(tool), tool)
+            XCTAssertFalse(LoopToolGate.denies(tool: tool, role: .orchestrator), tool)
+            XCTAssertFalse(LoopToolGate.denies(tool: tool, role: .worker), tool)
+        }
+        for tool in taskTools {
+            XCTAssertFalse(orchestratorNames.contains(tool), tool)
+            XCTAssertFalse(workerNames.contains(tool), tool)
+        }
     }
 
     func testTaskToolsAreDeniedOnEveryRoleEvenWhenEnabled() async {

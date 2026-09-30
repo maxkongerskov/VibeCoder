@@ -2,8 +2,8 @@
 //  LoopModeWiringTests.swift
 //
 //  The product loop role has to reach the assembler from AgentLoop.
-//  Orchestrator turns stay empty because LoopToolGate already denies
-//  every tool for that role. This test only checks the call site.
+//  Orchestrator and worker share that call. This test only checks
+//  the call site.
 //
 
 import XCTest

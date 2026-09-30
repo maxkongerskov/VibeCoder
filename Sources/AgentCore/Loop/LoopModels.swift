@@ -98,6 +98,11 @@ public struct HandoffDocument: Sendable, Equatable {
         tasks.filter { $0.status == .done }.count
     }
 
+    /// Tasks marked blocked. The lower-right card shows this beside the done count.
+    public var blockedCount: Int {
+        tasks.filter { $0.status == .blocked }.count
+    }
+
     public var totalCount: Int { tasks.count }
 
     public var cardLines: [LoopCardLine] {

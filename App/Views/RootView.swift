@@ -719,9 +719,10 @@ private struct DetailPane: View {
             } else {
                 switch tab {
                 case .chat, .code:
-                    // PA10: Code workspace UI is retired (CodeWorkspaceView has no
-                    // call sites). Legacy `.code` tab enum values still open Chat only.
-                    workspaceDetail(mode: .chat)
+                    // Code is the same chat surface with the loop on.
+                    // The transcript above the composer shows the orchestrator
+                    // and the worker.
+                    workspaceDetail(mode: .chat, codeMode: tab == .code)
                 case .projects:
                     // TODO(autopilot): Was DetailPlaceholder stub. Swapped in
                     // the ported ProjectsView so the Projects tab renders the
@@ -750,7 +751,7 @@ private struct DetailPane: View {
     ///   2. Selected / first visible conversation → that ChatView (connect-hero if empty).
     ///   3. Store loaded and no visible tasks → create one (same as ⌘N).
     @ViewBuilder
-    private func workspaceDetail(mode: WorkspaceMode) -> some View {
+    private func workspaceDetail(mode: WorkspaceMode, codeMode: Bool = false) -> some View {
         switch WorkspaceChatRouting.decide(
             conversationsLoaded: app.conversationsDidLoad,
             conversations: app.conversations,
@@ -760,7 +761,7 @@ private struct DetailPane: View {
             Theme.Palette.canvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .showChat(let id):
-            workspaceView(mode: mode, conversationID: id)
+            workspaceView(mode: mode, conversationID: id, codeMode: codeMode)
                 .onAppear {
                     if selectedConversationID != id {
                         selectedConversationID = id
@@ -774,9 +775,9 @@ private struct DetailPane: View {
     }
 
     @ViewBuilder
-    private func workspaceView(mode: WorkspaceMode, conversationID: UUID) -> some View {
+    private func workspaceView(mode: WorkspaceMode, conversationID: UUID, codeMode: Bool = false) -> some View {
         let vm = app.chatViewModel(for: conversationID)
-        ChatView(viewModel: vm)
+        ChatView(viewModel: vm, codeMode: codeMode)
             .environmentObject(app)
     }
 }
