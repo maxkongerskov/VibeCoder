@@ -143,13 +143,11 @@ struct ChatView: View {
                         .padding(.trailing, sideGutter)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    LoopProgressCard(projectRoot: loopProjectRoot)
-                        .padding(.trailing, max(16, sideGutter))
-                        .padding(.bottom, 176)
-                }
-                .task(id: loopProjectRoot?.path ?? "") {
-                    guard let root = loopProjectRoot else { return }
-                    await codingLoop.arm(app: app, projectRoot: root)
+                    if codingLoop.mode.routesToOrchestrator {
+                        LoopProgressCard(projectRoot: loopProjectRoot)
+                            .padding(.trailing, max(16, sideGutter))
+                            .padding(.bottom, 176)
+                    }
                 }
                 .onChange(of: codingLoop.phase) { _, phase in
                     switch phase {
@@ -465,7 +463,11 @@ struct ChatView: View {
                 contextLimit: contextLimit,
                 contextBreakdown: viewModel.contextUsageBreakdown,
                 thinkingCapability: viewModel.activeThinkingCapability,
-                thinkingEffort: $viewModel.thinkingEffort
+                thinkingEffort: $viewModel.thinkingEffort,
+                loopStatus: codingLoop.iconStatus,
+                onToggleLoop: {
+                    Task { await codingLoop.toggle(app: app, projectRoot: loopProjectRoot) }
+                }
             )
             .frame(maxWidth: .infinity)
             .onAppear {
@@ -1548,10 +1550,13 @@ private struct LoopProgressCard: View {
 @MainActor
 final class CodingLoopHost: ObservableObject {
     @Published private(set) var phase: CodingLoopPhase = .idle
+    @Published private(set) var mode = LoopSessionMode()
+    @Published private(set) var iconStatus: LoopIconStatus = .off
     private var loop: ProductCodingLoop?
     private var armedRoot: URL?
 
     var ownsComposer: Bool {
+        guard mode.routesToOrchestrator else { return false }
         switch phase {
         case .awaitingTask, .awaitingConfirmation, .running:
             return true
@@ -1567,13 +1572,18 @@ final class CodingLoopHost: ObservableObject {
         let model = await Self.resolveModel(app: app)
         let name = model?.displayName ?? "loaded"
         let driver = CallbackLoopDriver(modelName: name) { prompt in
-            await Self.runTurn(app: app, projectRoot: root, prompt: prompt)
+            await Self.runTurn(
+                app: app,
+                projectRoot: root,
+                prompt: prompt,
+                role: LoopTurnRole.worker)
         }
         let planner = LoopPlanner { problem in
             let raw = await Self.runTurn(
                 app: app,
                 projectRoot: root,
-                prompt: Self.dissectPrompt(problem, path: root.path))
+                prompt: Self.dissectPrompt(problem, path: root.path),
+                role: LoopTurnRole.orchestrator)
             return HandoffDocument.tasks(
                 fromPlannerOutput: raw,
                 fallbackProblem: problem,
@@ -1594,29 +1604,45 @@ final class CodingLoopHost: ObservableObject {
             armedRoot = nil
             phase = .idle
         }
+        await refreshIconStatus()
+    }
+
+    /// One click. Turning the mode on arms once for this project. Turning
+    /// it off stops routing. Loop files already on disk stay there.
+    func toggle(app: AppViewModel, projectRoot: URL?) async {
+        mode.toggle()
+        if mode.routesToOrchestrator, let projectRoot {
+            await arm(app: app, projectRoot: projectRoot)
+        }
+        await refreshIconStatus()
     }
 
     func submit(_ problem: String) async {
         phase = .running
+        await refreshIconStatus()
         try? await loop?.submit(problem: problem)
         phase = await loop?.phase ?? .idle
+        await refreshIconStatus()
     }
 
     func confirm() async {
         phase = .running
+        await refreshIconStatus()
         try? await loop?.confirmParked()
         phase = await loop?.phase ?? .idle
+        await refreshIconStatus()
+    }
+
+    private func refreshIconStatus() async {
+        if let loop {
+            iconStatus = await loop.iconStatus(mode: mode)
+        } else {
+            iconStatus = mode.routesToOrchestrator ? .idle : .off
+        }
     }
 
     private static func dissectPrompt(_ problem: String, path: String) -> String {
-        """
-        Split this problem into the smallest testable tasks.
-        Reply with one line per task and no other text:
-        TASK <id> | <severity> | <path> | <goal>
-        Use path \(path) when a file is not known.
-        Problem:
-        \(problem)
-        """
+        ProductCodingLoop.orchestratorPrompt(problem: problem, path: path)
     }
 
     private static func resolveModel(app: AppViewModel) async -> ModelDescriptor? {
@@ -1630,11 +1656,16 @@ final class CodingLoopHost: ObservableObject {
         return nil
     }
 
-    private static func runTurn(app: AppViewModel, projectRoot: URL, prompt: String) async -> String {
+    private static func runTurn(
+        app: AppViewModel,
+        projectRoot: URL,
+        prompt: String,
+        role: LoopTurnRole
+    ) async -> String {
         guard let model = await resolveModel(app: app) else {
             return "BLOCKED no model loaded"
         }
-        let (config, sampling, _) = await AgentRunBootstrap.prepareChatRun(
+        var (config, sampling, _) = await AgentRunBootstrap.prepareChatRun(
             workerModel: model,
             settings: app.settings,
             store: ModelSettingsStore.shared,
@@ -1649,6 +1680,7 @@ final class CodingLoopHost: ObservableObject {
             thinking: nil,
             samplingOverride: nil,
             executionMode: .edit)
+        config.loopTurnRole = role
         let backend = app.executingRole().map { app.backend(for: $0) } ?? app.currentBackend()
         let definition = AgentDefinition(
             backend: backend,
@@ -1667,12 +1699,23 @@ final class CodingLoopHost: ObservableObject {
                     box.add(delta)
                 } else if case .assistantMessage(let message) = event, box.isEmpty {
                     box.add(message.content)
+                } else if case .usage(let promptTokens, _) = event {
+                    box.setPromptTokens(promptTokens)
                 }
             }
         } catch {
             box.add(error.localizedDescription)
         }
-        let text = box.value
+        var text = box.value
+        if let promptTokens = box.promptTokens,
+           let percent = ProductCodingLoop.contextPercent(
+            promptTokens: promptTokens,
+            advertisedContextLength: model.contextLength) {
+            if !text.isEmpty && !text.hasSuffix("\n") {
+                text += "\n"
+            }
+            text += ProductCodingLoop.contextMeterLine(percent: percent) + "\n"
+        }
         return text.isEmpty ? "BLOCKED no model loaded" : text
     }
 }
@@ -1680,11 +1723,24 @@ final class CodingLoopHost: ObservableObject {
 private final class TextBox: @unchecked Sendable {
     private let lock = NSLock()
     private var storage = ""
+    private var reportedPromptTokens: Int?
 
     var value: String {
         lock.lock()
         defer { lock.unlock() }
         return storage
+    }
+
+    var promptTokens: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return reportedPromptTokens
+    }
+
+    func setPromptTokens(_ count: Int) {
+        lock.lock()
+        reportedPromptTokens = count
+        lock.unlock()
     }
 
     var isEmpty: Bool {

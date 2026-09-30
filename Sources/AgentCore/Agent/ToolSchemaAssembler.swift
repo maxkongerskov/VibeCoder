@@ -7,6 +7,32 @@
 
 import Foundation
 
+/// Who a loop turn is speaking as. The assembler uses this to decide
+/// which tools that turn may see. The default is the user-facing chat.
+public enum LoopTurnRole: String, Sendable, Equatable {
+    case userFacing
+    case worker
+    case orchestrator
+}
+
+/// Code-path denial for loop turns. A prompt does not enforce this.
+public enum LoopToolGate {
+    public static let taskToolNames: Set<String> = [
+        "task", "get_task_output", "wait_tasks", "kill_task",
+    ]
+
+    /// Orchestrator turns have no tools. User-facing and worker turns
+    /// keep coding tools and never receive the task-control tools.
+    public static func denies(tool: String, role: LoopTurnRole) -> Bool {
+        switch role {
+        case .orchestrator:
+            return true
+        case .userFacing, .worker:
+            return taskToolNames.contains(tool)
+        }
+    }
+}
+
 public enum ToolSchemaAssembler {
 
     /// Tools allowed in **Chat mode** (rawMode): pure conversation plus
@@ -33,7 +59,23 @@ public enum ToolSchemaAssembler {
         registry: ToolRegistry,
         conversation: Conversation,
         config: AgentLoop.Configuration,
-        mcpSchemas: [ToolSchema] = []
+        mcpSchemas: [ToolSchema] = [],
+        role: LoopTurnRole = .userFacing
+    ) async -> [ToolSchema] {
+        let assembled = await assembledSchemas(
+            registry: registry,
+            conversation: conversation,
+            config: config,
+            mcpSchemas: mcpSchemas)
+        return assembled.filter { !LoopToolGate.denies(tool: $0.name, role: role) }
+    }
+
+    /// Chat, builtin, and MCP assembly before the loop role gate.
+    private static func assembledSchemas(
+        registry: ToolRegistry,
+        conversation: Conversation,
+        config: AgentLoop.Configuration,
+        mcpSchemas: [ToolSchema]
     ) async -> [ToolSchema] {
         // Chat mode: web access only — no coding tools, no MCP.
         if config.rawMode {

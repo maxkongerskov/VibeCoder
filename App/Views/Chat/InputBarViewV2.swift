@@ -94,6 +94,9 @@ struct InputBarViewV2: View {
     /// ZCode parity: prompt history for ↑/↓ arrow cycling. Supplied
     /// by ChatViewModel (shared, persisted across conversations).
     var promptHistory: [String] = []
+    /// Loop icon for this chat. Off until the session turns loop mode on.
+    var loopStatus: LoopIconStatus = .off
+    var onToggleLoop: () -> Void = {}
     /// Current index in `promptHistory` when navigating with ↑/↓.
     /// -1 = not navigating (draft mode). 0 = most recent prompt.
     @State private var historyIndex: Int = -1
@@ -131,6 +134,16 @@ struct InputBarViewV2: View {
     /// non-optional `String` binding. When nothing's selected we pass an
     /// empty id — the picker then honestly shows "No model" rather than a
     /// fabricated default.
+    private var loopStatusLabel: String {
+        switch loopStatus {
+        case .off: return "Loop off"
+        case .idle: return "Loop idle"
+        case .running: return "Loop running"
+        case .rotated: return "Loop rotated"
+        case .blocked: return "Loop blocked"
+        }
+    }
+
     private var modelIDBinding: Binding<String> {
         Binding(
             get: { app.selectedModelID ?? "" },
@@ -647,6 +660,17 @@ struct InputBarViewV2: View {
 
                     // Chat vs Agent — chat = no harness, web + read only.
                     ChatAgentModeToggle(chatMode: chatModeBinding)
+
+                    Button(action: onToggleLoop) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(loopStatus == .off ? Theme.Palette.secondary : Theme.Palette.accent)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(loopStatusLabel)
+                    .accessibilityLabel(loopStatusLabel)
 
                     if showContextMeter {
                         contextMeterPill

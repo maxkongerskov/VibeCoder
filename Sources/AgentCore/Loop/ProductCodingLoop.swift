@@ -15,6 +15,15 @@ public enum CodingLoopPhase: String, Sendable, Equatable {
     case stopped
 }
 
+/// What the loop icon shows. First match wins.
+public enum LoopIconStatus: String, Sendable, Equatable {
+    case off
+    case running
+    case blocked
+    case rotated
+    case idle
+}
+
 public enum WorkerSignal: Sendable, Equatable {
     case text(String)
     case finished
@@ -47,7 +56,49 @@ public actor ProductCodingLoop {
     public static let respawnCap = 3
     public static let exchangeRotate = 15
 
+    /// Splits a problem into tasks. The worker prompt is `taskPrompt` and starts with `ultracode`.
+    public static func orchestratorPrompt(problem: String, path: String) -> String {
+        """
+        You are the orchestrator. You never write code yourself. Every implementation task goes to the worker agent.
+        Split this problem into the smallest testable tasks.
+        Reply with one line per task and no other text:
+        TASK <id> | <severity> | <path> | <goal>
+        Use path \(path) when a file is not known.
+        Problem:
+        \(problem)
+        """
+    }
+
+    /// One line of worker output when the turn reported both usage and an advertised context length.
+    public static func contextMeterLine(percent: Int) -> String {
+        "\(contextMeterPrefix)\(percent)"
+    }
+
+    /// `promptTokens / advertisedContextLength`, only when the model advertised a length.
+    public static func contextPercent(promptTokens: Int, advertisedContextLength: Int?) -> Int? {
+        guard let advertisedContextLength, advertisedContextLength > 0 else { return nil }
+        return Int((Int64(promptTokens) * 100) / Int64(advertisedContextLength))
+    }
+
+    private static let contextMeterPrefix = "LOOP-CONTEXT-PERCENT "
+
+    /// Last meter the worker actually wrote. Nil when that turn reported none.
+    static func reportedContextPercent(in output: String) -> Int? {
+        var found: Int?
+        for raw in output.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix(contextMeterPrefix) else { continue }
+            let rest = line.dropFirst(contextMeterPrefix.count).trimmingCharacters(in: .whitespaces)
+            if let value = Int(rest) {
+                found = value
+            }
+        }
+        return found
+    }
+
     public private(set) var phase: CodingLoopPhase = .idle
+    /// True only after this submit respawned a worker for a finished task at 50 percent or more.
+    public private(set) var workerRotated = false
     public private(set) var sessionID: String = ""
     public let projectRoot: URL
 
@@ -85,6 +136,23 @@ public actor ProductCodingLoop {
 
     public func handoff() -> HandoffDocument { document }
 
+    /// Icon status for this loop. Mode off wins, then running, blocked, rotated, otherwise idle.
+    public func iconStatus(mode: LoopSessionMode) -> LoopIconStatus {
+        if !mode.enabled {
+            return .off
+        }
+        if phase == .running {
+            return .running
+        }
+        if document.tasks.contains(where: { $0.status == .blocked }) {
+            return .blocked
+        }
+        if workerRotated {
+            return .rotated
+        }
+        return .idle
+    }
+
     /// Create the loop files if needed, spawn an idle worker, and wait.
     /// Parked tasks are left untouched.
     public func setup() async throws {
@@ -121,6 +189,7 @@ public actor ProductCodingLoop {
 
     /// A new human problem. Replaces the task list and runs it.
     public func submit(problem: String) async throws {
+        workerRotated = false
         let tasks = await planner.dissect(problem)
         let parked = document.tasks
             .filter { $0.status == .open || $0.status == .inProgress }
@@ -192,6 +261,7 @@ public actor ProductCodingLoop {
             await worker?.send(prompt)
             let outcome = await collect(applyTo: index)
 
+            let finishedText: String
             switch outcome {
             case .missingUltracode, .contextFull:
                 respawns += 1
@@ -210,8 +280,8 @@ public actor ProductCodingLoop {
                 try persistHandoff()
                 try rotateSessions()
                 return
-            case .finished:
-                break
+            case .finished(let text):
+                finishedText = text
             }
 
             let verify = await verifier.verify(projectRoot: projectRoot)
@@ -229,6 +299,10 @@ public actor ProductCodingLoop {
                 document.tasks[index].status = .done
                 try persistHandoff()
                 try rotateSessions()
+                if let percent = Self.reportedContextPercent(in: finishedText), percent >= 50 {
+                    try await respawnWorker()
+                    workerRotated = true
+                }
                 return
             }
             failures += 1

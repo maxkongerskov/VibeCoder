@@ -144,6 +144,12 @@ public actor AgentLoop {
         /// at tool dispatch — plan is hard read-only.
         public var executionMode: ExecutionMode?
 
+        /// Who this turn is. Chat stays user-facing. The product coding
+        /// loop sets orchestrator on the planner turn and worker on the
+        /// implementation turn. The assembler reads this; orchestrator
+        /// turns already receive an empty tool list.
+        public var loopTurnRole: LoopTurnRole
+
         public init(maxIterations: Int = 30, stallWindow: Int = 3,
                     verifyEdits: Bool = true,
                     safeMode: SafeModeConfig? = nil,
@@ -169,7 +175,8 @@ public actor AgentLoop {
                     goalSeedAttemptCount: Int = 0,
                     goalSeedLastFingerprint: String? = nil,
                     goalSeedConsecutiveStallCount: Int = 0,
-                    executionMode: ExecutionMode? = nil) {
+                    executionMode: ExecutionMode? = nil,
+                    loopTurnRole: LoopTurnRole = .userFacing) {
             self.maxIterations = maxIterations
             self.stallWindow = stallWindow
             self.verifyEdits = verifyEdits
@@ -198,6 +205,7 @@ public actor AgentLoop {
             self.goalSeedLastFingerprint = goalSeedLastFingerprint
             self.goalSeedConsecutiveStallCount = goalSeedConsecutiveStallCount
             self.executionMode = executionMode
+            self.loopTurnRole = loopTurnRole
         }
     }
 
@@ -558,7 +566,8 @@ public actor AgentLoop {
                 registry: registry,
                 conversation: convo,
                 config: config,
-                mcpSchemas: mcpSchemas)
+                mcpSchemas: mcpSchemas,
+                role: config.loopTurnRole)
 
             // Dynamic tool pruning (iteration 2+): strip rarely-needed
             // tool schemas to save 500–1500 tokens per iteration. The

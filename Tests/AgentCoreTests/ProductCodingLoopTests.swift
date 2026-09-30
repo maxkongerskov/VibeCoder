@@ -25,6 +25,60 @@ final class ProductCodingLoopTests: XCTestCase {
         FixedVerifier(codes: [0])
     }
 
+    func testOrchestratorPromptStartsWithNeverWriteCode() {
+        let sentence = "You are the orchestrator. You never write code yourself. Every implementation task goes to the worker agent."
+        let prompt = ProductCodingLoop.orchestratorPrompt(problem: "paint the barn", path: "/tmp/barn")
+        let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertEqual(lines.first, sentence)
+        XCTAssertEqual(lines.dropFirst().first, "Split this problem into the smallest testable tasks.")
+        XCTAssertTrue(prompt.contains("Reply with one line per task and no other text:"))
+        XCTAssertTrue(prompt.contains("TASK <id> | <severity> | <path> | <goal>"))
+        XCTAssertTrue(prompt.contains("Use path /tmp/barn when a file is not known."))
+        XCTAssertTrue(prompt.contains("paint the barn"))
+        XCTAssertFalse(prompt.hasPrefix("ultracode"))
+    }
+
+    func testContextPercentUsesReportedUsageOnly() {
+        XCTAssertEqual(
+            ProductCodingLoop.contextPercent(promptTokens: 50, advertisedContextLength: 100),
+            50)
+        XCTAssertEqual(
+            ProductCodingLoop.contextPercent(promptTokens: 49, advertisedContextLength: 100),
+            49)
+        XCTAssertNil(ProductCodingLoop.contextPercent(promptTokens: 80, advertisedContextLength: nil))
+        XCTAssertNil(ProductCodingLoop.contextPercent(promptTokens: 80, advertisedContextLength: 0))
+        XCTAssertNil(ProductCodingLoop.reportedContextPercent(
+            in: "Context usage: ~50 / 100 tokens (~50% used)."))
+        XCTAssertEqual(
+            ProductCodingLoop.reportedContextPercent(
+                in: "note\n\(ProductCodingLoop.contextMeterLine(percent: 50))\n"),
+            50)
+    }
+
+    func testFiftyPercentContextRespawnsBeforeTheNextTask() async throws {
+        let run = try await runTwoTasks(meter: ProductCodingLoop.contextMeterLine(percent: 50))
+        XCTAssertEqual(run.workerIDs, ["sc-001", "sc-002"])
+        XCTAssertEqual(run.spawnedIDs, ["sc-001", "sc-002"])
+        XCTAssertEqual(run.tasks.map(\.status), [.done, .done])
+        XCTAssertTrue(run.findings.contains("Task: T1 first"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: run.sessionOne.path))
+    }
+
+    func testFortyNinePercentContextKeepsTheSameWorker() async throws {
+        let run = try await runTwoTasks(meter: ProductCodingLoop.contextMeterLine(percent: 49))
+        XCTAssertEqual(run.workerIDs, ["sc-001", "sc-001"])
+        XCTAssertEqual(run.spawnedIDs, ["sc-001"])
+        XCTAssertEqual(run.tasks.map(\.status), [.done, .done])
+    }
+
+    func testMissingContextMeterDoesNotRespawn() async throws {
+        let run = try await runTwoTasks(meter: nil)
+        XCTAssertEqual(run.workerIDs, ["sc-001", "sc-001"])
+        XCTAssertEqual(run.spawnedIDs, ["sc-001"])
+        XCTAssertEqual(run.tasks.map(\.status), [.done, .done])
+        XCTAssertFalse(run.findings.contains("LOOP-CONTEXT-PERCENT"))
+    }
+
     func testSetupCreatesEmptyFilesAndDoesNotInventWork() async throws {
         let root = try tempRoot()
         let driver = ScriptedLoopDriver { _, _ in }
@@ -255,6 +309,52 @@ final class ProductCodingLoopTests: XCTestCase {
             XCTAssertFalse(text.contains("tail -"), name)
         }
     }
+}
+
+private struct TwoTaskRun {
+    var workerIDs: [String]
+    var spawnedIDs: [String]
+    var tasks: [LoopTask]
+    var findings: String
+    var sessionOne: URL
+}
+
+private func runTwoTasks(meter: String?) async throws -> TwoTaskRun {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("coding-loop-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let tasks = [
+        LoopTask(id: "T1", severity: "high", path: root.path, goal: "first", status: .open),
+        LoopTask(id: "T2", severity: "low", path: root.path, goal: "second", status: .open),
+    ]
+    let seen = OrderBox()
+    let driver = ScriptedLoopDriver { session, prompt in
+        guard prompt.contains("Task ") else { return }
+        seen.add(session.id)
+        if prompt.contains("Task T1"), let meter {
+            session.emit(.text(meter + "\n"))
+        }
+        session.emit(.text("LOOP-TASK-DONE\n"))
+        session.emit(.finished)
+    }
+    let loop = try ProductCodingLoop(
+        projectRoot: root,
+        driver: driver,
+        planner: LoopPlanner { _ in tasks },
+        verifier: FixedVerifier(codes: [0]),
+        modelName: "TestModel",
+        now: { Date(timeIntervalSince1970: 1_780_000_000) })
+    try await loop.setup()
+    try await loop.submit(problem: "two steps")
+    let handoff = HandoffDocument.parse(
+        try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
+    let findings = try String(contentsOf: root.appendingPathComponent(".loop/findings.md"), encoding: .utf8)
+    return TwoTaskRun(
+        workerIDs: seen.values,
+        spawnedIDs: driver.spawned.map(\.id),
+        tasks: handoff.tasks,
+        findings: findings,
+        sessionOne: root.appendingPathComponent(".loop/findings.md.sc-001"))
 }
 
 private final class FixedVerifier: LoopVerifying, @unchecked Sendable {

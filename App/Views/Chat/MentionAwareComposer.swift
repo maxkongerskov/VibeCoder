@@ -51,6 +51,8 @@ struct MentionAwareComposer: View {
 
     var thinkingCapability: ThinkingCapability? = nil
     @Binding var thinkingEffort: ThinkingEffort
+    var loopStatus: LoopIconStatus = .off
+    var onToggleLoop: () -> Void = {}
 
     @EnvironmentObject private var app: AppViewModel
     @StateObject private var mentionSearch = MentionSearchCoordinator()
@@ -140,7 +142,9 @@ struct MentionAwareComposer: View {
                     maxCardWidth: liveColumnWidth,
                     minSideMargin: sideGutter,
                     fontSize: Theme.ChatLayout.bodyFontSize,
-                    promptHistory: promptHistory
+                    promptHistory: promptHistory,
+                    loopStatus: loopStatus,
+                    onToggleLoop: onToggleLoop
                     )
                     }
                 }
