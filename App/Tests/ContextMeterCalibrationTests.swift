@@ -14,6 +14,16 @@ import AgentCore
 @MainActor
 final class ContextMeterCalibrationTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        isolateConversationStore()   // never persist into the real store
+    }
+
+    override func tearDown() {
+        restoreConversationStore()
+        super.tearDown()
+    }
+
     /// A fresh view model with an empty system prompt so the wire estimate is
     /// small and predictable. Returns the view model (the app is retained by
     /// the view model for the test's lifetime).

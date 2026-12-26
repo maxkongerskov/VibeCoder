@@ -12,6 +12,16 @@ import AgentCore
 @MainActor
 final class ShellApprovalInThreadTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        isolateConversationStore()   // never persist into the real store
+    }
+
+    override func tearDown() {
+        restoreConversationStore()
+        super.tearDown()
+    }
+
     func testWantsToHeaderIsHumanNotWireName() {
         XCTAssertEqual(
             ShellApprovalCopy.wantsToHeader(toolName: "run_shell"),

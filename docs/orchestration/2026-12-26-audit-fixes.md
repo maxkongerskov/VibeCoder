@@ -6,6 +6,59 @@ commit; the Dec 11 App UI restyle batch (previously undocumented) is
 recorded here per the ground rule "every landed item gets a dated
 proof-pack row".
 
+## Follow-up round (P3s, same day)
+
+- **P3 warnings cleared** (SwiftPM build now warning-free for these files):
+  `WireTranscript.swift` — `var request` → `let` (never mutated);
+  `ConversationStore.swift` — `nonisolated(unsafe)` on the two lock-guarded
+  `ISO8601DateFormatter` statics; `ChatView.finishVisibleTurn()` —
+  `@discardableResult` (drain side effect is sometimes all callers want).
+- **`InlineToolStatusView` state handling** (was: "Loading tools" for every
+  batch): batch rollup over `ToolCallUIState.status` — any failure →
+  "Failed" + xmark in error color; in flight → loading dots (unchanged);
+  all settled → "Ran" + checkmark in success color.
+- **Wire-transcript privacy/retention section** added to
+  `docs/parity-wip/wire-transcript.md`: no redaction, no rotation, purge
+  command, sharing guidance (opt-in default off, local-only).
+- **`/undo` after `/compact` left a dangling boundary** (found by the new
+  E2E test, fixed same day): `handleUndo` restored `messages` + `modelID`
+  but not the compaction fields, so the persisted JSON kept a
+  `compactionBoundaryMessageId` pointing at the removed summary message —
+  benign for `activeMessages` (falls back to all when unfound) but wrong
+  state for divider + AgentLoop consumers. Undo now restores
+  `compactionBoundaryMessageId` + `pendingPostCompactRestoration` from the
+  pre-compact snapshot. Regression:
+  `CompactBoundaryTests.testUndoAfterManualCompactRestoresPreCompactTranscript`.
+- **E2E verified in the real app** (GUI, orca computer-use): seeded a
+  12-message synthetic conversation, ran /compact via the Compress button —
+  "Compacted — dropped 6 older messages" status + "Conversation compacted"
+  divider rendered; persisted JSON showed the boundary at index 6 (before
+  the kept tail, NOT at the end), model context = summary + 6 kept
+  messages, all 13 messages visible, restoration package armed. The
+  audit's P1 failure mode (boundary at the end, context = 1 message) is
+  confirmed fixed in the shipping binary.
+- **Test-store pollution fixed** (found during the E2E pass): App tests
+  constructing `ChatViewModel` were persisting synthetic conversations into
+  the user's real `~/Library/Application Support/VibeCoder/conversations/`
+  (10+ junk files observed). `ConversationStore` gained a
+  `directoryOverride` test seam (WireTranscript pattern; resolved per
+  operation so the `shared` singleton honors it); NEW
+  `App/Tests/TestStoreIsolation.swift` + setUp/tearDown in all 9
+  ChatViewModel-constructing test classes. Junk files removed from the
+  real store. Two rules hardened after the first run:
+  - **Precedence: explicit `init(directory:)` beats the override.** Stores
+    configured with a deliberate directory (the unwritable-store tests,
+    the unloadable-listing test) must not be silently redirected —
+    override is a fallback default for stores created without one.
+  - **Late writes park, never leak.** Background persists that outlive a
+    test's assertions (e.g. the Task /compact spawns) land in a temp
+    parking dir for the rest of the test process; the override is never
+    reset to nil inside it. This turned out to be the whole story for the
+    recurring empty-conversation junk: the "one empty file per test run"
+    was two straggler background persists racing past tearDown, not
+    host-startup behavior — verified by the final run (real store
+    untouched; the parking dir caught exactly 2 files).
+
 ## Fix 1 — Manual /compact boundary (audit P1)
 
 `handleCompact` looked up the compactor's fresh-UUID summary message in the

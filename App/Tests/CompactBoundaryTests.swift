@@ -22,8 +22,19 @@ import AgentCore
 @MainActor
 final class CompactBoundaryTests: XCTestCase {
 
-    // MARK: - Manual /compact through the view model (summary path)
+    override func setUp() {
+        super.setUp()
+        // /compact persists via ChatViewModel → ConversationStore.shared.
+        // Sandbox it: never write into the user's real conversations dir.
+        isolateConversationStore()
+    }
 
+    override func tearDown() {
+        restoreConversationStore()
+        super.tearDown()
+    }
+
+    // MARK: - Manual /compact through the view model (summary path)
     func testManualCompactKeepsRecentTailInModelContext() async throws {
         let app = AppViewModel()
         var convo = Conversation()
@@ -84,7 +95,53 @@ final class CompactBoundaryTests: XCTestCase {
             "the compacted prefix must be excluded from model context")
     }
 
-    // MARK: - Boundary placement (elision path: IDs preserved)
+    // MARK: - /undo after manual /compact (Wave C2 restore)
+
+    func testUndoAfterManualCompactRestoresPreCompactTranscript() async throws {
+        let app = AppViewModel()
+        var convo = Conversation()
+        for i in 0..<12 {
+            convo.messages.append(ChatMessage(
+                role: i.isMultiple(of: 2) ? .user : .assistant,
+                content: "Message \(i) — turn \(i / 2) context. "
+                    + String(repeating: "detail ", count: 40)))
+        }
+        let originalIDs = convo.messages.map(\.id)
+        let vm = ChatViewModel(conversation: convo, app: app)
+
+        // Compact, wait for the rewrite to land.
+        _ = vm.handleSlashCommand("/compact")
+        try await waitForStatusLine(vm, containing: "Compacted —")
+        XCTAssertNotNil(vm.conversation.compactionBoundaryMessageId)
+
+        // /undo must restore the pre-compact transcript exactly.
+        _ = vm.handleSlashCommand("/undo")
+        try await waitForStatusLine(vm, containing: "Undid last send")
+        XCTAssertNil(
+            vm.conversation.compactionBoundaryMessageId,
+            "/undo must clear the compaction boundary")
+        XCTAssertEqual(
+            vm.conversation.messages.map(\.id), originalIDs,
+            "/undo must restore the exact pre-compact message list")
+        XCTAssertEqual(
+            vm.conversation.activeMessages.count, 12,
+            "restored conversation must have full model context again")
+    }
+
+    /// Poll the status line until it contains `containing` (the /compact and
+    /// /undo handlers run their work in spawned MainActor tasks).
+    private func waitForStatusLine(
+        _ vm: ChatViewModel, containing: String
+    ) async throws {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if vm.statusLine.contains(containing) { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail(
+            "status line never contained '\(containing)'; last: \(vm.statusLine)")
+    }
+
 
     func testApplyBoundaryKeepsIDPreservingElisionOutput() {
         var convo = Conversation()

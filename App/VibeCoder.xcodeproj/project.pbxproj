@@ -33,6 +33,7 @@
 		18F71C2CBD379CA927075902 /* ToolSnapshotTruncationCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22558A3FE3FAEF25D97A5F46 /* ToolSnapshotTruncationCopyTests.swift */; };
 		C0DE504A7E47F1E1D0000A12 /* LoopModeComposerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000A11 /* LoopModeComposerTests.swift */; };
 		C0DE504A7E47F1E1D0000A14 /* CompactBoundaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000A13 /* CompactBoundaryTests.swift */; };
+		C0DE504A7E47F1E1D0000A16 /* TestStoreIsolation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000A15 /* TestStoreIsolation.swift */; };
 		1AEBD9B3465384BFBFB9F72E /* StickyContextPinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 857920D156A65D237FE57109 /* StickyContextPinTests.swift */; };
 		1B1F4BCB726644B1285EB473 /* CloudBotCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E43B65FF9A3428241E6C40C /* CloudBotCopy.swift */; };
 		1E1DB1E43A58F25724EB78B6 /* ChatLayoutContentWidthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5AA8471EA6F1E9E1D8ED724 /* ChatLayoutContentWidthTests.swift */; };
@@ -271,6 +272,7 @@
 		22558A3FE3FAEF25D97A5F46 /* ToolSnapshotTruncationCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolSnapshotTruncationCopyTests.swift; sourceTree = "<group>"; };
 		C0DE504A7E47F1E1D0000A11 /* LoopModeComposerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopModeComposerTests.swift; sourceTree = "<group>"; };
 		C0DE504A7E47F1E1D0000A13 /* CompactBoundaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompactBoundaryTests.swift; sourceTree = "<group>"; };
+		C0DE504A7E47F1E1D0000A15 /* TestStoreIsolation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestStoreIsolation.swift; sourceTree = "<group>"; };
 		24DB7430CB95D28070227D39 /* SkillsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillsSettingsView.swift; sourceTree = "<group>"; };
 		2540BE5238B719D4E73BA435 /* FontExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FontExtensions.swift; sourceTree = "<group>"; };
 		2667CE5E3A19BC53756BD555 /* StepperRailSpecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepperRailSpecTests.swift; sourceTree = "<group>"; };
@@ -739,6 +741,7 @@
 				CF9C120DE5D88BB28C84C822 /* LiveStreamSlice1CopyTests.swift */,
 				C0DE504A7E47F1E1D0000A11 /* LoopModeComposerTests.swift */,
 				C0DE504A7E47F1E1D0000A13 /* CompactBoundaryTests.swift */,
+				C0DE504A7E47F1E1D0000A15 /* TestStoreIsolation.swift */,
 				72474C46EA823DDEA0A37F8D /* MentionSearchCoordinatorTests.swift */,
 				10C4722B67CF6E44A8914401 /* MentionTriggersUITests.swift */,
 				C7FCCAFA6C0D5731F0FE59B2 /* MenuChromeUITests.swift */,
@@ -1188,6 +1191,7 @@
 				CF2A419D99C031A58FE24A4D /* LiveStreamSlice1CopyTests.swift in Sources */,
 				C0DE504A7E47F1E1D0000A12 /* LoopModeComposerTests.swift in Sources */,
 				C0DE504A7E47F1E1D0000A14 /* CompactBoundaryTests.swift in Sources */,
+				C0DE504A7E47F1E1D0000A16 /* TestStoreIsolation.swift in Sources */,
 				FC93F2A66581CF52C6791A80 /* MentionSearchCoordinatorTests.swift in Sources */,
 				EAD929D43CC20CFEAE3440B8 /* MentionTriggersUITests.swift in Sources */,
 				F45032B53A17571AABFD510C /* MenuChromeUITests.swift in Sources */,

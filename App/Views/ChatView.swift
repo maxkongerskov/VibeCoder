@@ -1830,6 +1830,10 @@ private final class CodingLoopHost: ObservableObject {
         if snap.text != liveText { liveText = snap.text }
     }
 
+    /// Drains the settled live turn and returns its visible reply.
+    /// `@discardableResult`: the drain (side effect) is sometimes all the
+    /// caller wants (e.g. aborting a loop arm keeps the box clean).
+    @discardableResult
     func finishVisibleTurn() -> String {
         let raw = liveBox.drainSettled()
         liveMoment = nil

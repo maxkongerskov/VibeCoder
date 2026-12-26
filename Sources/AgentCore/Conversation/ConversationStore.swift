@@ -133,19 +133,41 @@ public actor ConversationStore: ConversationStoring {
 
     public static let shared = ConversationStore()
 
-    private let directory: URL
+    /// Test seam (WireTranscript.directoryOverride pattern): redirect the
+    /// store — including the `shared` singleton — to a sandbox directory so
+    /// tests that persist via `ChatViewModel` never write into the user's
+    /// real `~/Library/Application Support/VibeCoder/conversations/`.
+    /// Resolved per operation, so it applies even after `shared` exists.
+    nonisolated(unsafe) private static var _directoryOverride: URL?
+
+    public static var directoryOverride: URL? {
+        get { _directoryOverride }
+        set { _directoryOverride = newValue }
+    }
+
+    /// Explicit directory from `init`, if given; nil = default location.
+    private let explicitDirectory: URL?
+
+    /// Resolved per operation: init directory → test override → default.
+    /// An explicit `init(directory:)` is deliberate per-store configuration
+    /// (tests point stores at unwritable/quarantined dirs on purpose) and
+    /// always wins; the override is a fallback default for stores created
+    /// without one (the `shared` singleton).
+    /// Nonisolated: only touches nonisolated inputs (static override,
+    /// `let` directory, static AppSupport helper), so init and actor
+    /// methods can share one resolution rule.
+    nonisolated private var resolvedDirectory: URL {
+        explicitDirectory ?? Self.directoryOverride ?? AppSupport.directory("conversations")
+    }
 
     public init(directory: URL? = nil) {
-        if let d = directory {
-            self.directory = d
-        } else {
-            self.directory = AppSupport.directory("conversations")
-        }
-        try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        self.explicitDirectory = directory
+        try? FileManager.default.createDirectory(
+            at: resolvedDirectory, withIntermediateDirectories: true)
     }
 
     public func load(id: UUID) async throws -> Conversation? {
-        let url = directory.appendingPathComponent(id.uuidString + ".json")
+        let url = resolvedDirectory.appendingPathComponent(id.uuidString + ".json")
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try Data(contentsOf: url)
         let convo = try ConversationSessionReadCodec.decode(data)
@@ -163,8 +185,8 @@ public actor ConversationStore: ConversationStoring {
         await SessionReadTracker.shared.seed(
             paths: merged, conversationID: updated.id)
         let data = try ConversationSessionReadCodec.encode(updated)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(updated.id.uuidString + ".json")
+        try FileManager.default.createDirectory(at: resolvedDirectory, withIntermediateDirectories: true)
+        let url = resolvedDirectory.appendingPathComponent(updated.id.uuidString + ".json")
         try data.write(to: url, options: .atomic)
     }
 
@@ -174,7 +196,7 @@ public actor ConversationStore: ConversationStoring {
 
     public func listDirectory() async throws -> ConversationDirectoryListing {
         let files = try FileManager.default.contentsOfDirectory(
-            at: directory,
+            at: resolvedDirectory,
             includingPropertiesForKeys: [.contentModificationDateKey])
         var out: [Conversation] = []
         var unloadable: [ConversationLoadFailure] = []
@@ -196,7 +218,7 @@ public actor ConversationStore: ConversationStoring {
     }
 
     public func delete(id: UUID) async throws {
-        let url = directory.appendingPathComponent(id.uuidString + ".json")
+        let url = resolvedDirectory.appendingPathComponent(id.uuidString + ".json")
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
@@ -219,12 +241,14 @@ public actor ConversationStore: ConversationStoring {
 /// (`2024-06-01T12:00:00.250Z`). Accept both whole and fractional forms.
 private enum ISO8601JSONDates {
     private static let lock = NSLock()
-    private static let fractional: ISO8601DateFormatter = {
+    // `nonisolated(unsafe)`: ISO8601DateFormatter is not Sendable, but both
+    // statics are only touched under `lock` below (all accessors hold it).
+    nonisolated(unsafe) private static let fractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
-    private static let whole: ISO8601DateFormatter = {
+    nonisolated(unsafe) private static let whole: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f

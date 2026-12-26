@@ -52,6 +52,42 @@ carry uuid/parentUuid; wire entries are leaner (shape/request: no uuid — reque
 uses `id`; blob: sessionId only). VC stamps the full envelope on everything —
 deliberate superset, harmless for audit.
 
+## Privacy, retention & purge
+
+The wire transcript is **opt-in debug tooling** (`wireTranscriptEnabled`,
+default **false**) — not a product data store. If it is never enabled, nothing
+is written, ever.
+
+When enabled, it records the **full conversation verbatim** — every prompt,
+response, thinking block, and tool payload (including file contents read or
+written by tools), plus resolved request shapes and environment details —
+unencrypted, append-only, to:
+
+```
+~/Library/Application Support/VibeCoder/rollout/wire-<conversationId>.jsonl
+```
+
+**What that means:**
+
+- **No redaction.** Secrets, credentials, and local paths that appear in
+  prompts or tool payloads are captured as-is. Do not enable wire transcripts
+  on projects where prompt content must stay off disk.
+- **No retention limit / rotation.** Files grow per conversation and persist
+  until deleted manually. There is no automatic expiry (a follow-up, not a
+  current feature — do not assume otherwise).
+- **No network.** Files stay local; nothing is uploaded anywhere.
+
+**To purge** (disable first, or the file keeps appending):
+
+```sh
+rm "$HOME/Library/Application Support/VibeCoder/rollout/"wire-*.jsonl
+```
+
+When sharing a transcript (bug reports, CC-parity comparisons), treat it the
+same as the shipped fixture: scrub local paths, usernames, and session
+content first. The baseline fixture in `Tests/Fixtures/` is the redacted
+reference for what a shareable file looks like.
+
 ## Documented deviations (do not "fix")
 
 1. No `cacheControl` breakpoints — BYO OpenAI-compatible HTTP is locked

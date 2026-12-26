@@ -12,7 +12,13 @@ import AgentCore
 @MainActor
 final class BugHuntViewModelsTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        isolateConversationStore()   // never persist into the real store
+    }
+
     override func tearDown() {
+        restoreConversationStore()
         ChatPromptHooks.resetTestHandlers()
         super.tearDown()
     }

@@ -353,10 +353,28 @@ struct InlineToolStatusView: View {
     let tools: [ToolCallUIState]
     let isStreaming: Bool
 
+    private enum BatchStatus {
+        case loading
+        case ran
+        case failed
+    }
+
+    /// Batch rollup: any failure → failed; anything still pending/running
+    /// → loading; all settled and successful → ran.
+    private var batchStatus: BatchStatus {
+        if tools.contains(where: { $0.status == .failure }) { return .failed }
+        if tools.contains(where: { $0.status == .pending || $0.status == .running })
+            || isStreaming && tools.allSatisfy({ $0.status != .success }) {
+            return .loading
+        }
+        return .ran
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            // Animated dots when streaming
-            if isStreaming {
+            switch batchStatus {
+            case .loading:
+                // Animated dots while in flight
                 HStack(spacing: 3) {
                     ForEach(0..<3) { index in
                         Circle()
@@ -365,14 +383,24 @@ struct InlineToolStatusView: View {
                             .opacity(isStreaming ? 1.0 : 0.5)
                     }
                 }
+            case .ran:
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.success)
+            case .failed:
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.error)
             }
 
             // Tool summary text
             Text(toolSummaryText)
                 .font(.system(size: 13))
-                .foregroundStyle(Theme.Palette.secondary)
+                .foregroundStyle(batchStatus == .failed
+                    ? Theme.Palette.error
+                    : Theme.Palette.secondary)
 
-            if isStreaming {
+            if batchStatus == .loading {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10))
                     .foregroundStyle(Theme.Palette.tertiary)
@@ -385,10 +413,17 @@ struct InlineToolStatusView: View {
         let toolNames = tools.compactMap { $0.toolName }
         guard !toolNames.isEmpty else { return "Loading tools" }
 
+        let verb: String
+        switch batchStatus {
+        case .loading: verb = "Loading"
+        case .ran: verb = "Ran"
+        case .failed: verb = "Failed"
+        }
+
         if toolNames.count == 1 {
-            return "Loading tools · \(toolNames[0])"
+            return "\(verb) tools · \(toolNames[0])"
         } else {
-            return "Loading \(toolNames.count) tools"
+            return "\(verb) \(toolNames.count) tools"
         }
     }
 }

@@ -302,6 +302,13 @@ extension ChatViewModel {
             let files = await CheckpointStore.shared.restoreLatest(conversationID: convoID)
             self.conversation.messages = snapshot.messages
             self.conversation.modelID = snapshot.modelID
+            // Compaction state rides the snapshot too. Without this, undoing
+            // a /compact left a dangling boundary ID (pointing at the removed
+            // summary message) persisted in the conversation JSON — benign
+            // for activeMessages (falls back to all when unfound) but wrong
+            // state for the divider + AgentLoop consumers.
+            self.conversation.compactionBoundaryMessageId = snapshot.compactionBoundaryMessageId
+            self.conversation.pendingPostCompactRestoration = snapshot.pendingPostCompactRestoration
             self.toolCallsByMessage.removeAll()
             self.artifactCards.removeAll()
             self.preSendSnapshot = nil

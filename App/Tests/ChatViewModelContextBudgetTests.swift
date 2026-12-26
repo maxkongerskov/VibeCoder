@@ -13,6 +13,16 @@ import AgentCore
 @MainActor
 final class ChatViewModelContextBudgetTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        isolateConversationStore()   // never persist into the real store
+    }
+
+    override func tearDown() {
+        restoreConversationStore()
+        super.tearDown()
+    }
+
     private final class FinishingBackend: InferenceBackend, @unchecked Sendable {
         let identifier: BackendIdentifier = .omlx
         let model: ModelDescriptor

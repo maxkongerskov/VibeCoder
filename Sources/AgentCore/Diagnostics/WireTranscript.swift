@@ -338,7 +338,7 @@ public enum WireTranscript {
             "promptTokens": valueOrNSNull(promptTokens),
             "completionTokens": valueOrNSNull(completionTokens),
         ]
-        var request: [String: Any] = [
+        let request: [String: Any] = [
             "type": "api-request",
             "id": UUID().uuidString,
             "version": version,
@@ -355,7 +355,6 @@ public enum WireTranscript {
             "finishReason": valueOrNSNull(finishReason),
             "error": valueOrNSNull(error),
         ]
-        _ = request
         pushLocked(request)
     }
 

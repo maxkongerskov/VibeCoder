@@ -11,6 +11,16 @@ import AgentCore
 @MainActor
 final class ChatStatusSurfacesTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        isolateConversationStore()   // never persist into the real store
+    }
+
+    override func tearDown() {
+        restoreConversationStore()
+        super.tearDown()
+    }
+
     func testHumanStatusHidesIterationCounters() {
         XCTAssertEqual(ChatViewModel.humanStatus("Iteration 4…"), "Working…")
         XCTAssertEqual(ChatViewModel.humanStatus("Hit iteration cap (30)"),

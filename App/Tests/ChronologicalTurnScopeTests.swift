@@ -11,6 +11,16 @@ import AgentCore
 @MainActor
 final class ChronologicalTurnScopeTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        isolateConversationStore()   // never persist into the real store
+    }
+
+    override func tearDown() {
+        restoreConversationStore()
+        super.tearDown()
+    }
+
     func testLiveTurnToolStatesOnlyIncludesCurrentUserTurn() {
         var convo = Conversation(title: "t")
         let user1 = ChatMessage(role: .user, content: "list /tmp")
