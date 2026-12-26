@@ -146,12 +146,9 @@ struct PendingAssistantBubble: View {
     /// Live elapsed seconds for the "Working for Ns" header (from ChatView).
     var elapsedSeconds: Int = 0
 
-    // Order: working header, thinking rail, growing markdown, then tools.
+    // Order: thinking rail, growing markdown, then tools.
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Live duration + hairline (ZCode / BuildCode work section).
-            WorkingHeader(seconds: elapsedSeconds, isLive: true)
-
+        VStack(alignment: .leading, spacing: 12) {
             // Two-model only: quiet "orchestrator → worker" strip.
             if let caption = orchestrationCaption, !caption.isEmpty {
                 HStack(spacing: 6) {
@@ -165,9 +162,6 @@ struct PendingAssistantBubble: View {
                     Spacer(minLength: 0)
                 }
             }
-
-            // Step markers intentionally omitted — "Step 1" / iteration
-            // chrome adds noise without helping the user.
 
             // 1) Live reasoning rail — growing think tokens.
             if showingReasoning {
@@ -190,24 +184,18 @@ struct PendingAssistantBubble: View {
                 thinkingIdleLine
             }
 
-            // 3) Tools after the live bubble (history still has cards).
+            // 3) Tools after the live bubble (inline, minimal style).
             if showingTools {
                 let parts = ChatToolPartition.split(
                     liveToolStates,
                     seedContents: priorFileContents
                 )
                 if !parts.activity.isEmpty {
-                    ZCodeActivityStack(
-                        states: parts.activity,
-                        isStreaming: true,
-                        onKillJob: onKillJob,
-                        backgroundJobs: backgroundJobs
-                    )
+                    InlineToolStatusView(tools: parts.activity, isStreaming: true)
                 }
                 ForEach(parts.edits) { edit in
-                    InlineEditCardView(
+                    InlineEditStatusView(
                         edit: edit,
-                        preferExpanded: true,
                         isUndone: !edit.hunkIDs.isEmpty
                             && edit.hunkIDs.allSatisfy { rolledBackHunkIDs.contains($0) },
                         onUndo: edit.canUndo ? { onUndoEdit?(edit) } : nil

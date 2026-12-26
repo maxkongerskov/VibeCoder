@@ -21,8 +21,7 @@ struct PlanCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            Divider().opacity(0.5)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(plan.todos) { todo in
                     if let onToggleTodo {
                         Button {
@@ -38,40 +37,36 @@ struct PlanCardView: View {
                 }
             }
         }
-        .padding(12)
-        .background(Theme.Palette.surface.opacity(0.6))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Theme.Palette.divider, lineWidth: 0.5)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(10)
+        .background(Theme.Palette.surface.opacity(0.4))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
+            // Inline status row
             HStack(spacing: 6) {
                 Image(systemName: plan.isComplete ? "checkmark.circle.fill" : "list.bullet.rectangle")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(plan.isComplete ? Theme.Palette.success : Theme.Palette.accent)
-                Text(plan.isComplete ? "COMPLETE" : "STEPS")
-                    .font(.system(size: 11, weight: .semibold))
+                Text(plan.isComplete ? "Complete" : "Steps")
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundColor(Theme.Palette.secondary)
-                    .tracking(0.5)
                 Spacer()
                 progressBar
                 Text(progressLabel)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(Theme.Palette.tertiary)
             }
-            // Plan name / goal — the meaningful title (not "create_plan succeeded").
+            // Plan goal — minimal inline
             if !plan.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(plan.goal)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundColor(Theme.Palette.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if plan.todos.isEmpty {
-                Text("No steps yet — waiting for the agent to list them.")
+                Text("No steps yet")
                     .font(.system(size: 11))
                     .foregroundColor(Theme.Palette.tertiary)
             }

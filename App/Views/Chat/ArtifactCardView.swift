@@ -1,5 +1,6 @@
 //
 //  ArtifactCardView.swift
+//  Minimal inline style (Claude Desktop aesthetic)
 //
 
 import SwiftUI
@@ -14,20 +15,21 @@ struct ArtifactCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Inline header row
             Button(action: onSelect) {
                 HStack(spacing: 8) {
                     statusIcon
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(card.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.Palette.primary)
-                            .lineLimit(2)
-                        if let sub = card.subtitle {
-                            Text(sub)
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.Palette.tertiary)
-                                .lineLimit(1)
-                        }
+                    Text(card.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.Palette.primary)
+                        .lineLimit(1)
+                    if let sub = card.subtitle {
+                        Text("·")
+                            .foregroundStyle(Theme.Palette.tertiary)
+                        Text(sub)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.Palette.secondary)
+                            .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     Button {
@@ -39,40 +41,22 @@ struct ArtifactCardView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(isSelected ? Theme.Palette.accent.opacity(0.10) : Color.clear)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             if expanded {
                 cardBody
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-            }
-
-            Divider().opacity(0.35)
-        }
-        .overlay(alignment: .leading) {
-            if isSelected {
-                Rectangle()
-                    .fill(Theme.Palette.accent)
-                    .frame(width: 2)
-                    .padding(.vertical, 4)
-                    .transition(.opacity)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 0)
-                .fill(isSelected ? Theme.Palette.accent.opacity(0.04) : Color.clear)
-        )
         .opacity(appeared ? 1 : 0)
-        .offset(x: appeared ? 0 : 10)
         .onAppear {
-            withAnimation(.easeOut(duration: 0.35)) { appeared = true }
+            withAnimation(.easeOut(duration: 0.2)) { appeared = true }
         }
-        .animation(.easeOut(duration: 0.2), value: isSelected)
     }
 
     @ViewBuilder

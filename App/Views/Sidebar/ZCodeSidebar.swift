@@ -123,46 +123,44 @@ struct ZCodeSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
 
-            // ── Workspace indicator (top) ───────────────────────
+            // ── Workspace indicator (top) — minimal, Claude Desktop style ───
             workspaceHeader
 
             Divider()
-                .opacity(0.4)
-                .padding(.horizontal, 8)
+                .opacity(0.25)
+                .padding(.horizontal, 12)
 
-            // ── Chat / Code. Code turns the loop on. ────────────
-            VStack(spacing: 1) {
+            // ── Chat / Code — minimal nav ──────────────────────────
+            VStack(spacing: 0) {
                 ForEach(SidebarTab.workspaceTabs) { tab in
                     navRow(tab)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 8)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
 
-            // ── Primary destinations ────────────────────────────
-            VStack(spacing: 1) {
+            // ── Primary destinations — minimal ────────────────────
+            VStack(spacing: 0) {
                 ForEach(primaryNav.filter { !$0.isWorkspaceTab }) { tab in
                     navRow(tab)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
 
             Divider()
-                .opacity(0.4)
-                .padding(.horizontal, 8)
+                .opacity(0.25)
+                .padding(.horizontal, 12)
 
-            // ── Tasks section: header + New Task, then list ─────
-            // New Task sits with the section chrome (under the disclosure),
-            // not down at the footer — next to the other left-nav actions.
+            // ── Tasks section — minimal disclosure ────────────────
             VStack(spacing: 0) {
                 sectionDisclosureHeader(
                     "Tasks",
                     collapsed: recentsCollapsed,
                     toggle: { recentsCollapsed.toggle() }
                 )
-                .padding(.horizontal, 8)
-                .padding(.top, 6)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
 
                 bottomActionRow(
                     icon: "plus",
@@ -176,7 +174,7 @@ struct ZCodeSidebar: View {
                     }
                     recentsCollapsed = false
                 }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 10)
                 .padding(.bottom, 4)
 
                 taskSearchField
@@ -483,30 +481,23 @@ struct ZCodeSidebar: View {
                 // Keep current conversation selection when entering workspace.
             }
         } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 Image(systemName: tab.icon)
-                    .font(.system(size: 12))
-                    .frame(width: 16)
+                    .font(.system(size: 14))
+                    .frame(width: 20)
+                    .foregroundColor(on ? Theme.Palette.accent : Theme.Palette.secondary)
                 Text(tab.title)
-                    .font(.system(size: 12.5, weight: on ? .medium : .regular))
+                    .font(.system(size: 13, weight: on ? .medium : .regular))
+                    .foregroundColor(on ? Theme.Palette.primary : Theme.Palette.secondary)
                 Spacer(minLength: 0)
                 if tab == .models, modelsOnDiskCount > 0 {
                     Text("\(modelsOnDiskCount)")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 10))
                         .foregroundColor(Theme.Palette.tertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Theme.Palette.hover)
-                        .clipShape(Capsule())
                 }
             }
-            .foregroundColor(on ? Theme.Palette.primary : Theme.Palette.secondary)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(on ? Theme.Palette.hover : Color.clear)
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -522,23 +513,21 @@ struct ZCodeSidebar: View {
         Button {
             selectedTab = .projects
         } label: {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(Theme.Palette.accentSubtle)
-                        .frame(width: 28, height: 28)
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(Theme.Palette.accent)
-                }
+            HStack(spacing: 10) {
+                // Icon only - no background container
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 16))
+                    .foregroundColor(Theme.Palette.accent)
+                    .frame(width: 24)
+
                 VStack(alignment: .leading, spacing: 1) {
                     Text(workspaceName)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundColor(Theme.Palette.primary)
                         .lineLimit(1)
                     if let path = workspacePath, !path.isEmpty {
                         Text(path)
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(.system(size: 10))
                             .foregroundColor(Theme.Palette.tertiary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -546,21 +535,17 @@ struct ZCodeSidebar: View {
                 }
                 Spacer()
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: 9))
                     .foregroundColor(Theme.Palette.tertiary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Theme.Palette.hover)
-            )
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
     }
 
     // MARK: - Task row (ZCode style)
@@ -861,28 +846,23 @@ private struct ZCodeTaskRow: View {
                 optimisticActive = false
             }
         } label: {
-            HStack(alignment: .top, spacing: 8) {
-                // Running / error / unread indicator
-                Group {
-                    if status == .running {
-                        Circle()
-                            .fill(Theme.Palette.success)
-                            .frame(width: 6, height: 6)
-                            .shadow(color: Theme.Palette.success.opacity(0.45), radius: 3)
-                    } else if status == .error {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 8))
-                            .foregroundColor(Theme.Palette.error)
-                    } else if isUnread {
-                        Circle()
-                            .fill(Theme.Palette.primary)
-                            .frame(width: 6, height: 6)
-                    } else {
-                        Color.clear.frame(width: 6, height: 6)
-                    }
+            HStack(alignment: .center, spacing: 8) {
+                // Minimal status indicator
+                if status == .running {
+                    Circle()
+                        .fill(Theme.Palette.success)
+                        .frame(width: 6, height: 6)
+                } else if status == .error {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundColor(Theme.Palette.error)
+                } else if isUnread {
+                    Circle()
+                        .fill(Theme.Palette.accent)
+                        .frame(width: 6, height: 6)
+                } else {
+                    Color.clear.frame(width: 6, height: 6)
                 }
-                .frame(width: 12, height: 14)
-                .padding(.top, 3)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -892,7 +872,7 @@ private struct ZCodeTaskRow: View {
                         .foregroundColor((showActive || isUnread) ? Theme.Palette.primary : Theme.Palette.secondary)
                     if !preview.isEmpty {
                         Text(preview)
-                            .font(.system(size: 11))
+                            .font(.system(size: 10.5))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .foregroundColor(Theme.Palette.tertiary)
@@ -903,15 +883,11 @@ private struct ZCodeTaskRow: View {
                 Text(relativeTime)
                     .font(.system(size: 10))
                     .foregroundColor(Theme.Palette.tertiary)
-                    .padding(.top, 2)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(showActive
-                          ? Theme.Palette.hover
-                          : (hovering ? Theme.Palette.hover.opacity(0.6) : Color.clear))
+                Color.clear // No background - just hover detection
             )
             .contentShape(Rectangle())
         }

@@ -106,12 +106,7 @@ struct MessageBubbleViewV2: View {
                 || toolsByMessageID.keys.count > 1
                 || !toolsByMessageID.isEmpty)
 
-        return VStack(alignment: .leading, spacing: 16) {
-            // ZCode / BuildCode: one "Worked for …" header for the whole turn.
-            if let secs = workDurationForHeader, secs > 0, !isStreaming {
-                WorkingHeader(seconds: secs, isLive: false)
-            }
-
+        return VStack(alignment: .leading, spacing: 12) {
             if useChronological {
                 chronologicalTurnBody
             } else {
@@ -120,7 +115,7 @@ struct MessageBubbleViewV2: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, Theme.ChatLayout.beforeAssistant)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
         .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
@@ -234,18 +229,19 @@ struct MessageBubbleViewV2: View {
             tools,
             seedContents: priorFileContents
         )
+
+        // Inline tool status indicator (Claude Desktop style)
         if !parts.activity.isEmpty {
-            ZCodeActivityStack(
-                states: parts.activity,
-                isStreaming: isStreaming || isActiveTurn,
-                onKillJob: onKillJob,
-                backgroundJobs: backgroundJobs
+            InlineToolStatusView(
+                tools: parts.activity,
+                isStreaming: isStreaming || isActiveTurn
             )
         }
+
+        // Inline edit status (Claude Desktop style)
         ForEach(parts.edits) { edit in
-            InlineEditCardView(
+            InlineEditStatusView(
                 edit: edit,
-                preferExpanded: edit.status == .running || edit.removedCount > 0,
                 isUndone: !edit.hunkIDs.isEmpty
                     && edit.hunkIDs.allSatisfy { rolledBackHunkIDs.contains($0) },
                 onUndo: edit.canUndo ? { onUndoEdit?(edit) } : nil
@@ -348,6 +344,131 @@ private struct WrappingBubbleLayout: Layout {
             at: bounds.origin,
             proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
         )
+    }
+}
+
+// MARK: - Inline Tool Status (Claude Desktop style)
+
+struct InlineToolStatusView: View {
+    let tools: [ToolCallUIState]
+    let isStreaming: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            // Animated dots when streaming
+            if isStreaming {
+                HStack(spacing: 3) {
+                    ForEach(0..<3) { index in
+                        Circle()
+                            .fill(Theme.Palette.tertiary)
+                            .frame(width: 4, height: 4)
+                            .opacity(isStreaming ? 1.0 : 0.5)
+                    }
+                }
+            }
+
+            // Tool summary text
+            Text(toolSummaryText)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.Palette.secondary)
+
+            if isStreaming {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.Palette.tertiary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var toolSummaryText: String {
+        let toolNames = tools.compactMap { $0.toolName }
+        guard !toolNames.isEmpty else { return "Loading tools" }
+
+        if toolNames.count == 1 {
+            return "Loading tools · \(toolNames[0])"
+        } else {
+            return "Loading \(toolNames.count) tools"
+        }
+    }
+}
+
+// MARK: - Inline Edit Status (Claude Desktop style)
+
+struct InlineEditStatusView: View {
+    let edit: FileCodeEdit
+    let isUndone: Bool
+    let onUndo: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            // Status indicator
+            statusIcon
+
+            // File path and summary
+            VStack(alignment: .leading, spacing: 2) {
+                Text(edit.path)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.Palette.primary)
+
+                Text(editSummary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.Palette.secondary)
+            }
+
+            Spacer()
+
+            // Undo button if applicable
+            if let onUndo, edit.canUndo, !isUndone {
+                Button(action: onUndo) {
+                    Text("Undo")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.Palette.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Theme.Palette.tertiary.opacity(0.15))
+        )
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        if isUndone {
+            Image(systemName: "arrow.uturn.backward.circle")
+                .foregroundStyle(Theme.Palette.tertiary)
+        } else {
+            switch edit.status {
+            case .pending, .running:
+                ProgressView()
+                    .scaleEffect(0.7)
+            case .success:
+                Image(systemName: "checkmark.circle")
+                    .foregroundStyle(Theme.Palette.success)
+            case .failure:
+                Image(systemName: "xmark.circle")
+                    .foregroundStyle(Theme.Palette.error)
+            }
+        }
+    }
+
+    private var editSummary: String {
+        let added = edit.addedCount
+        let removed = edit.removedCount
+
+        if added > 0 && removed > 0 {
+            return "+\(added) -\(removed)"
+        } else if added > 0 {
+            return "+\(added)"
+        } else if removed > 0 {
+            return "-\(removed)"
+        } else {
+            return "No changes"
+        }
     }
 }
 

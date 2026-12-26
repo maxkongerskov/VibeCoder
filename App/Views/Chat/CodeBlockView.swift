@@ -10,7 +10,7 @@
 import AppKit
 import AgentCore
 
-/// Chrome strings for fenced code blocks. Not ChatViewModel.
+/// Chrome strings for fenced code blocks. View-local.
 enum CodeBlockCopy {
     static let copy = "Copy"
     static let copied = "Copied"

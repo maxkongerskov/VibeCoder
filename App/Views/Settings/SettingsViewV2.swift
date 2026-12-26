@@ -178,65 +178,50 @@ struct SettingsViewV2: View {
     // MARK: - Header / footer
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Theme.Palette.accent.opacity(0.14))
-                    .frame(width: 36, height: 36)
-                Image(systemName: "gearshape.2.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.Palette.accent)
-            }
+        HStack(spacing: 10) {
+            // Minimal icon — no background rectangle
+            Image(systemName: "gearshape.2.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(Theme.Palette.accent)
+                .frame(width: 24, height: 24)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Settings")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.Palette.primary)
-                Text("Configure \(AppBranding.displayName) for your Mac")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.Palette.tertiary)
             }
 
             Spacer(minLength: 16)
 
+            // Minimal search field
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11))
                     .foregroundStyle(Theme.Palette.tertiary)
-                TextField("Search settings", text: $searchText)
+                TextField("Search", text: $searchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .frame(width: 168)
+                    .font(.system(size: 12))
+                    .frame(width: 160)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Theme.Palette.subtle)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Theme.Palette.divider, lineWidth: 0.5)
-            )
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
         .background(Theme.Palette.canvas)
     }
 
     private var detailHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 10) {
+            // Minimal icon — no background
             Image(systemName: selectedTab.icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 16))
                 .foregroundStyle(Theme.Palette.accent)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Theme.Palette.accent.opacity(0.12))
-                )
+                .frame(width: 22, height: 22)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(selectedTab.label)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.Palette.primary)
                 Text(selectedTab.subtitle)
                     .font(.system(size: 11))
@@ -244,9 +229,9 @@ struct SettingsViewV2: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
         .background(Theme.Palette.canvas)
     }
 
@@ -261,16 +246,17 @@ struct SettingsViewV2: View {
                 }
             }
             .keyboardShortcut(.cancelAction)
-            .controlSize(.large)
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.Palette.accent)
+            .controlSize(.regular)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
         .background(Theme.Palette.canvas.opacity(0.98))
         .overlay(alignment: .top) {
-            Divider().opacity(0.35)
+            Divider().opacity(0.2)
         }
     }
 

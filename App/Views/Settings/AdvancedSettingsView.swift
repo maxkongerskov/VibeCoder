@@ -52,6 +52,21 @@ struct AdvancedSettingsView: View {
                     }
                     .padding(.top, 2)
                 }
+
+                Divider().opacity(0.35)
+
+                Toggle(isOn: $settings.wireTranscriptEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Wire transcript")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.Palette.primary)
+                        Text("Record a JSONL audit trail of all API requests, responses, tool calls, and compaction events to ~/Library/Application Support/VibeCoder/rollout/. Useful for debugging and analyzing agent behavior.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.Palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
             }
 
             Spacer(minLength: 0)

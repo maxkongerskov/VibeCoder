@@ -27,19 +27,19 @@ final class LiveStreamSlice1CopyTests: XCTestCase {
             "Working for 1 minute")
     }
 
-    func testPendingBubbleLocksWorkingThenRailThenGrowingMarkdown() throws {
+    func testPendingBubbleLocksRailThenGrowingMarkdownThenTools() throws {
         let pending = try appSource("Views/Chat/PendingAssistantBubble.swift")
-        XCTAssertTrue(pending.contains("WorkingHeader(seconds: elapsedSeconds, isLive: true)"))
-        // Order: working header, thinking rail, growing markdown, then tools.
-        let header = pending.range(of: "WorkingHeader(seconds:")
+        // Order: thinking rail, growing markdown, then tools (Dec 2026 restyle
+        // folded the "Working for" header into the inline tool status row).
         let rail = pending.range(of: "ReasoningBlockView(")
         let md = pending.range(of: "MarkdownTextView(text: effectiveAnswer")
-        XCTAssertNotNil(header, "live bubble must mount WorkingHeader")
+        let tools = pending.range(of: "InlineToolStatusView(tools: parts.activity, isStreaming: true)")
         XCTAssertNotNil(rail, "live bubble must mount thinking rail")
         XCTAssertNotNil(md, "live bubble must mount growing markdown")
-        if let header, let rail, let md {
-            XCTAssertTrue(header.lowerBound < rail.lowerBound)
+        XCTAssertNotNil(tools, "live bubble must mount inline tool status")
+        if let rail, let md, let tools {
             XCTAssertTrue(rail.lowerBound < md.lowerBound)
+            XCTAssertTrue(md.lowerBound < tools.lowerBound)
         }
         XCTAssertTrue(pending.contains("isStreaming: true"))
         XCTAssertFalse(
@@ -68,9 +68,12 @@ final class LiveStreamSlice1CopyTests: XCTestCase {
 
     func testHistoryBubbleUsesWorkedForNotLiveWorking() throws {
         let hist = try appSource("Views/Chat/MessageBubbleViewV2.swift")
-        XCTAssertTrue(hist.contains("WorkingHeader(seconds: secs, isLive: false)"))
-        XCTAssertFalse(hist.contains("WorkingHeader(seconds: secs, isLive: true)"))
+        // History reasoning renders "Worked for" state, never live-streams.
         XCTAssertTrue(hist.contains("ReasoningBlockView("))
+        XCTAssertTrue(hist.contains("isStreaming: false"))
+        XCTAssertFalse(
+            hist.contains("isStreaming: true"),
+            "history bubble must not live-stream its reasoning")
     }
 
     func testReducedMotionStillDisablesShimmer() throws {
