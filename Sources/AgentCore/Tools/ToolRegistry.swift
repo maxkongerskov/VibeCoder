@@ -498,6 +498,15 @@ public actor ToolRegistry {
         case .allow:
             return
         case .deny(let reason):
+            // G3-T1: "recently blocked" log (CC /permissions tab).
+            BlockedActionLog.record(
+                tool: meta.name,
+                subject: arguments.stringOptional("command")
+                    ?? arguments.stringOptional("file_path")
+                    ?? arguments.stringOptional("path"),
+                outcome: "denied",
+                reason: reason,
+                projectRoot: context.projectRoot?.path)
             throw ToolError.permissionDenied(reason)
         case .ask(let reason):
             // Confirm-card cron tools suspend in their body via
@@ -528,6 +537,10 @@ public actor ToolRegistry {
                     argumentsSummary: "Ask mode — confirm \(meta.name)",
                     context: context)
                 if !gate.allowed {
+                    BlockedActionLog.record(
+                        tool: meta.name, subject: command, outcome: "ask_denied",
+                        reason: gate.denialMessage,
+                        projectRoot: context.projectRoot?.path)
                     throw ToolError.permissionDenied(gate.denialMessage)
                 }
                 return
@@ -556,6 +569,10 @@ public actor ToolRegistry {
                 argumentsSummary: summary,
                 context: context)
             if !gate.allowed {
+                BlockedActionLog.record(
+                    tool: meta.name, subject: command, outcome: "ask_denied",
+                    reason: gate.denialMessage,
+                    projectRoot: context.projectRoot?.path)
                 throw ToolError.permissionDenied(gate.denialMessage)
             }
         }

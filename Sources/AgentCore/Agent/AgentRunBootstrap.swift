@@ -56,6 +56,8 @@ public enum AgentRunBootstrap {
         // (including maxTokens). Do not rebuild without maxTokens — the
         // Developer Inference UI persists maxTokens on ModelSettings.
         let sampling = samplingOverride ?? modelSettings.samplingParams()
+        // G2 wire transcript: process-wide opt-in gate (settings → recorder).
+        WireTranscript.isEnabled = settings.wireTranscriptEnabled
         let contextBudget = ContextBudget.resolveForChatRun(
             modelSettings: modelSettings.loadSettings,
             workerModel: workerModel,

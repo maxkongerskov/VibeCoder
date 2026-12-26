@@ -82,12 +82,32 @@ public struct AuthorizationRule: Sendable, Equatable {
     }
 
     public func matches(tool: String, arguments: ToolArguments) -> Bool {
-        matches(
+        if matches(
             tool: tool,
             command: arguments.stringOptional("command"),
             url: arguments.stringOptional("url"),
             query: arguments.stringOptional("query")
-        )
+        ) {
+            return true
+        }
+        // G3-T1: file-tool PATH rules (CC syntax `Edit(/**)`,
+        // `Edit(ONBOARDING.md)`). The command/url surface never matches file
+        // tools, so a ruleContent for a file tool was dead. Match path
+        // arguments with the same wildcard/prefix semantics
+        // (PermissionRuleMatch.commandMatches handles `*` globs, `:*`
+        // markers, and exact subjects). Only when no command argument is
+        // present — shell rules keep their existing behavior exactly.
+        if let content = ruleContent?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !content.isEmpty,
+           arguments.stringOptional("command") == nil {
+            let path = arguments.stringOptional("file_path")
+                ?? arguments.stringOptional("path")
+                ?? arguments.stringOptional("project_path")
+            if let path {
+                return PermissionRuleMatch.commandMatches(path, ruleContent: content)
+            }
+        }
+        return false
     }
 }
 
@@ -248,11 +268,13 @@ public enum ToolAuthorization {
 
         // 2–3. Explicit rules: deny wins over earlier ask, then ask, then allow.
         // Scan every matching rule so an ask listed first cannot mask alwaysDeny.
+        // G3-T1: match via the arguments surface — a superset of the
+        // command/url/query match that also lets file-tool PATH rules
+        // (`Edit(/**)`, `Edit(ONBOARDING.md)`) participate. Shell/network
+        // behavior is unchanged.
         var matchedAsk = false
         var matchedAllow = false
-        for rule in config.rules where rule.matches(
-            tool: toolName, command: command, url: url, query: query
-        ) {
+        for rule in config.rules where rule.matches(tool: toolName, arguments: arguments) {
             switch rule.kind {
             case .deny:
                 return .deny("Denied by rule for tool '\(toolName)'")
@@ -338,6 +360,7 @@ public enum ToolAuthorization {
             command: command,
             url: url,
             query: query,
+            arguments: arguments,
             rules: config.rules
         ) {
             return applyPlanAndSafeMode(
@@ -455,6 +478,7 @@ public enum ToolAuthorization {
         command: String?,
         url: String?,
         query: String?,
+        arguments: ToolArguments,
         rules: [AuthorizationRule]
     ) -> Bool {
         let allow = rules.filter { $0.kind == .allow }
@@ -469,8 +493,12 @@ public enum ToolAuthorization {
                 }
             }
         }
+        // G3-T1: the non-shell fallback matches via the arguments surface so
+        // file-tool path rules participate in allow coverage. The shell
+        // branch above keeps per-segment matching (every segment must
+        // covered — chained commands cannot ride a prefix).
         return allow.contains {
-            $0.matches(tool: toolName, command: command, url: url, query: query)
+            $0.matches(tool: toolName, arguments: arguments)
         }
     }
 

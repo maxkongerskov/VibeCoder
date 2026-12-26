@@ -197,9 +197,31 @@ extension ChatViewModel {
         // when there's a compressible prefix (manual /compact is intentional).
         let budget = max(512, total - 1)
 
+        let projectRoot = conversation.projectRoot
+        let worktreeRoot = conversation.worktreeRootURL
+        let sessionId = conversation.id.uuidString
         statusLine = "Compacting history…"
+        let compactStarted = Date()   // G4: boundary durationMs
         Task { @MainActor [weak self] in
             guard let self else { return }
+            // G4 PreCompact (trigger "manual") — blockable; a deny skips the
+            // rewrite entirely (CC: manual compaction simply doesn't happen).
+            // Runs off the main actor: hooks block on a process semaphore.
+            let preCompactDecision = await Task.detached(priority: .userInitiated) {
+                HookDispatcher.preCompact(
+                    trigger: "manual",
+                    projectRoot: projectRoot,
+                    worktreeRoot: worktreeRoot,
+                    sessionId: sessionId)
+            }.value
+            if !preCompactDecision.allow {
+                let detail = preCompactDecision.message ?? ""
+                self.statusLine = detail.isEmpty
+                    ? "Compaction blocked by PreCompact hook."
+                    : "Compaction blocked by PreCompact hook: \(detail)"
+                return
+            }
+
             let result = await SemanticCompactor.compact(
                 messages,
                 systemPromptTokens: systemEstimate,
@@ -212,7 +234,17 @@ extension ChatViewModel {
                 // Snapshot pre-compact transcript so /undo restores it
                 // (manual compact rewrites persisted history — Wave C2).
                 self.preSendSnapshot = self.conversation
-                self.conversation.messages = compacted
+
+                // Keep all messages visible in UI; pin the model-visible
+                // boundary to the first message the compactor kept
+                // (identity-based: works for the summary path and the
+                // ID-preserving elision fallback).
+                let summaryText = result.summary ?? preserveHint
+                self.conversation.applyManualCompactionBoundary(
+                    compacted: compacted,
+                    summaryText: summaryText)
+
+                // Rebuild artifacts from the full message list (UI needs all messages).
                 self.rebuildArtifactsFromHistory()
                 self.handleContextCompacted(
                     preview: result.summary ?? preserveHint,
@@ -221,6 +253,32 @@ extension ChatViewModel {
                 // Keep slash feedback explicit for /undo.
                 self.statusLine =
                     "Compacted — dropped \(result.droppedCount) older messages. /undo to restore."
+                // G4: boundary record + next-turn restoration package. The
+                // flag rides the persisted conversation; AgentLoop consumes
+                // it on the next turn's first iteration.
+                WireTranscript.recordCompactionBoundary(
+                    trigger: "manual",
+                    preTokens: total,
+                    postTokens: ChatLoop.estimateTotalTokens(
+                        systemPromptTokens: systemEstimate, messages: compacted),
+                    durationMs: max(0, Int(Date().timeIntervalSince(compactStarted) * 1000)),
+                    droppedMessages: result.droppedCount,
+                    summaryPreview: result.summary ?? preserveHint,
+                    preservedHeadUuid: compacted.first?.id.uuidString,
+                    preservedAnchorUuid: compacted.dropFirst().first?.id.uuidString,
+                    preservedTailUuid: compacted.last?.id.uuidString,
+                    conversationId: self.conversation.id)
+                let summary = result.summary ?? preserveHint
+                // PostCompact off the main actor too (same blocking-hook rule).
+                await Task.detached(priority: .userInitiated) {
+                    _ = HookDispatcher.postCompact(
+                        trigger: "manual",
+                        summary: summary,
+                        projectRoot: projectRoot,
+                        worktreeRoot: worktreeRoot,
+                        sessionId: sessionId)
+                }.value
+                self.conversation.pendingPostCompactRestoration = true
                 await persistConversationSnapshot(self.conversation)
             } else {
                 // Still clear buffers; history already small or cut failed.

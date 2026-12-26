@@ -130,4 +130,17 @@ public enum SystemReminder: Sendable {
         \(body)
         """
     }
+
+    /// G5 — CC (S15/T6c): non-blocking notice when a file changed on disk
+    /// since the conversation last observed it. The guidance sentence is
+    /// CC-verbatim; `preview` is the line-numbered current head.
+    public static func changedOnDisk(path: String, preview: String) -> String {
+        """
+        # System reminder — file changed on disk
+        \(path) changed on disk since you last read it. That's usually deliberate, so take it as the current state rather than reverting it; if the change looks wrong, say so rather than undoing it yourself — otherwise no need to call it out.
+
+        Current content (line-numbered head):
+        \(preview)
+        """
+    }
 }

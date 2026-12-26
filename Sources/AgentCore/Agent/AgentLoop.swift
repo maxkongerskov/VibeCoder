@@ -285,6 +285,11 @@ public actor AgentLoop {
         /// Set only when `applyReactiveCompact` rewrote `convo.messages`.
         /// Consumed by `cadenceReminders` on the retry iteration.
         var pendingPostCompactRefresh = false
+        /// G4: restoration-package request set alongside
+        /// `pendingPostCompactRefresh` when a PERSISTED rewrite happened
+        /// (reactive compact in this run, or manual /compact via the
+        /// conversation flag). Consumed by the next iteration's nudges.
+        var pendingRestoration: CompactionRestoration.Request? = nil
         var stopContinuationCount = 0
         /// Natural no-tool finish already ran `stopDetailed` — skip trailing `stop`.
         var stopHookAlreadyFired = false
@@ -311,6 +316,21 @@ public actor AgentLoop {
         // array. Retarget this after a shrink: an index above `count`
         // traps on `messages[turnStartIndex...]`.
         var turnStartIndex = convo.messages.count - 1
+
+        // G4: manual /compact (App layer) persisted a rewrite between turns;
+        // re-inject the restoration package on this turn's first iteration.
+        // The flag is consumed here; the host persists the returned
+        // conversation (with the flag cleared).
+        if convo.pendingPostCompactRestoration, !config.rawMode {
+            convo.pendingPostCompactRestoration = false
+            pendingPostCompactRefresh = true
+            pendingRestoration = CompactionRestoration.Request(
+                conversationId: convo.id,
+                projectRoot: convo.projectRoot,
+                worktreeRoot: convo.worktreeRootURL,
+                modelId: model.id,
+                toolsUsed: Self.toolsUsedIn(convo.messages))
+        }
 
         // `worktreeRootURL` is non-nil only when worktree mode is on AND
         // `projectRoot` is set — it derives `<projectPath>-agentcore-<id>`
@@ -549,15 +569,28 @@ public actor AgentLoop {
             if !config.rawMode {
                 let hasLivePlan = await PlanStore.shared.plan(
                     for: convo.id, workingDirectory: workDir) != nil
+                // G4: prefer the full restoration package after a persisted
+                // rewrite; fall back to the plain post-compact refresh when
+                // the package builds empty.
+                var compactRefresh = pendingPostCompactRefresh
+                var restorationNudge: String?
+                if pendingPostCompactRefresh, let restoration = pendingRestoration {
+                    restorationNudge = await CompactionRestoration.build(restoration)
+                    if restorationNudge != nil { compactRefresh = false }
+                }
                 pendingNudges.append(contentsOf: ChatLoop.cadenceReminders(
                     messages: convo.messages,
                     executionMode: config.executionMode,
-                    didPersistCompact: pendingPostCompactRefresh,
+                    didPersistCompact: compactRefresh,
                     emitTurnCadence: iteration == 1,
                     projectRoot: convo.projectRoot,
                     worktreeRoot: convo.worktreeRootURL,
                     hasLivePlan: hasLivePlan))
+                if let restorationNudge {
+                    pendingNudges.append(restorationNudge)
+                }
                 pendingPostCompactRefresh = false
+                pendingRestoration = nil
             }
 
             // Re-assemble each iteration so `tool_search` unlocks of deferred
@@ -596,13 +629,15 @@ public actor AgentLoop {
 
             // Compose the messages: system prompt + (compacted) history.
             // Pass pre-cached values to avoid redundant I/O every iteration.
+            // Use activeMessages (from compaction boundary onward) so the model
+            // only sees the compacted context, while the UI preserves all messages.
             let (systemPrompt, systemPromptTokens) = AgentSystemPromptComposer.compose(
                 .init(
                     conversation: convo,
                     config: config,
                     model: model,
                     nudges: pendingNudges,
-                    messages: convo.messages,
+                    messages: convo.activeMessages,
                     cachedInstructions: cachedInstructions,
                     cachedMemory: cachedMemory,
                     cachedAgentsMd: cachedAgentsMd,
@@ -617,13 +652,15 @@ public actor AgentLoop {
             // Wire copy only — persisted `convo` stays full (same as today's
             // FullReplace). Micro-clear old compactable tool bodies, then
             // compress so compactHistory's estimate sees the reduced sizes.
-            var wireHistory = MicroCompactor.compact(messages: convo.messages)
+            // Use activeMessages to respect manual compaction boundary.
+            var wireHistory = MicroCompactor.compact(messages: convo.activeMessages)
             wireHistory = ToolResultCompressor.compress(wireHistory)
             if let budget = config.contextBudgetTokens {
                 // Structural compact: FullReplace first; if it drops nothing
                 // (no safe cut), fall through to Semantic so exclusivity does
                 // not leave us elision-only when FR no-ops (Wave C2).
                 var didStructuralCompact = false
+                var didFirePreCompact = false
                 if config.fullReplaceCompactEnabled && !config.rawMode,
                    FullReplaceCompactor.shouldCompact(
                     messages: wireHistory,
@@ -636,48 +673,77 @@ public actor AgentLoop {
                             dreamConsolidator: dreamConsolidator,
                             events: events)
                     }
-                    // Pre-compact memory flush (Grok memory_flush) — best-effort
-                    if let mb = memoryBackend {
-                        let durable = wireHistory
-                            .filter { $0.role == .assistant }
-                            .suffix(3)
-                            .map { String($0.content.prefix(200)) }
-                            .joined(separator: "\n")
-                        try? mb.flushConversation(
-                            sessionId: convo.id.uuidString,
-                            messages: wireHistory,
-                            plantedNote: durable.isEmpty ? nil : durable)
-                    }
-                    let fr = await FullReplaceCompactor.compact(
-                        wireHistory,
-                        systemPromptTokens: systemPromptTokens,
-                        budgetTokens: budget)
-                    if fr.droppedCount > 0 {
-                        didStructuralCompact = true
-                        await events(.contextCompacted(
-                            summaryPreview: String(fr.summary.prefix(240)),
-                            droppedMessages: fr.droppedCount))
-                        if let mb = memoryBackend, !fr.durableNote.isEmpty {
-                            mb.markCompactionRecovery(fr.durableNote)
+                    // G4 PreCompact (trigger "auto") — blockable. On deny the
+                    // structural paths are skipped and elision-only applies
+                    // (CC block fallback; wireHistory already carries the
+                    // MicroCompactor pass from above). Wire-only compaction
+                    // records no boundary — the persisted transcript is
+                    // untouched by this path.
+                    didFirePreCompact = true
+                    let preCompact = await Self.preCompactHook(
+                        convo: convo, trigger: "auto")
+                    if !preCompact.allow {
+                        didStructuralCompact = true // skip Semantic; elision at the compactHistory append
+                    } else {
+                        // Pre-compact memory flush (Grok memory_flush) — best-effort
+                        if let mb = memoryBackend {
+                            let durable = wireHistory
+                                .filter { $0.role == .assistant }
+                                .suffix(3)
+                                .map { String($0.content.prefix(200)) }
+                                .joined(separator: "\n")
+                            try? mb.flushConversation(
+                                sessionId: convo.id.uuidString,
+                                messages: wireHistory,
+                                plantedNote: durable.isEmpty ? nil : durable)
                         }
-                        wireHistory = fr.messages
-                        // Recovery inject as system nudge once
-                        if let mb = memoryBackend,
-                           let recovery = mb.injectRecovery(query: lastUserQuery) {
-                            pendingNudges.append(SystemReminder.memoryFirstTurn(recovery))
+                        let fr = await FullReplaceCompactor.compact(
+                            wireHistory,
+                            systemPromptTokens: systemPromptTokens,
+                            budgetTokens: budget)
+                        if fr.droppedCount > 0 {
+                            didStructuralCompact = true
+                            await events(.contextCompacted(
+                                summaryPreview: String(fr.summary.prefix(240)),
+                                droppedMessages: fr.droppedCount))
+                            if let mb = memoryBackend, !fr.durableNote.isEmpty {
+                                mb.markCompactionRecovery(fr.durableNote)
+                            }
+                            wireHistory = fr.messages
+                            await Self.firePostCompact(
+                                trigger: "auto", summary: fr.summary, conversation: convo)
+                            // Recovery inject as system nudge once
+                            if let mb = memoryBackend,
+                               let recovery = mb.injectRecovery(query: lastUserQuery) {
+                                pendingNudges.append(SystemReminder.memoryFirstTurn(recovery))
+                            }
                         }
                     }
                 }
                 if !didStructuralCompact {
-                    let semantic = await SemanticCompactor.compact(
-                        wireHistory,
-                        systemPromptTokens: systemPromptTokens,
-                        budgetTokens: budget)
-                    if semantic.didCompact {
-                        await events(.contextCompacted(
-                            summaryPreview: String((semantic.summary ?? "").prefix(240)),
-                            droppedMessages: semantic.droppedCount))
-                        wireHistory = semantic.messages
+                    // G4: when FullReplace was disabled or no-oped without a
+                    // PreCompact fire, gate Semantic too — one fire per
+                    // compaction attempt (CC semantics).
+                    var semanticAllowed = true
+                    if !didFirePreCompact, !config.rawMode {
+                        semanticAllowed = await Self.preCompactHook(
+                            convo: convo, trigger: "auto").allow
+                    }
+                    if semanticAllowed {
+                        let semantic = await SemanticCompactor.compact(
+                            wireHistory,
+                            systemPromptTokens: systemPromptTokens,
+                            budgetTokens: budget)
+                        if semantic.didCompact {
+                            await events(.contextCompacted(
+                                summaryPreview: String((semantic.summary ?? "").prefix(240)),
+                                droppedMessages: semantic.droppedCount))
+                            wireHistory = semantic.messages
+                            await Self.firePostCompact(
+                                trigger: "auto",
+                                summary: semantic.summary ?? "",
+                                conversation: convo)
+                        }
                     }
                 }
                 requestMessages.append(contentsOf: ChatLoop.compactHistory(
@@ -758,6 +824,9 @@ public actor AgentLoop {
                             dreamConsolidator: dreamConsolidator,
                             events: events)
                     }
+                    // G4: capture pre-rewrite tool usage for the restoration
+                    // package (the rewrite drops old messages).
+                    let toolsBeforeCompact = Self.toolsUsedIn(convo.messages)
                     let didShrink = await applyReactiveCompact(
                         convo: &convo,
                         systemPromptTokens: systemPromptTokens,
@@ -765,6 +834,12 @@ public actor AgentLoop {
                     if didShrink {
                         refill.recordCompact()
                         pendingPostCompactRefresh = true
+                        pendingRestoration = CompactionRestoration.Request(
+                            conversationId: convo.id,
+                            projectRoot: convo.projectRoot,
+                            worktreeRoot: convo.worktreeRootURL,
+                            modelId: model.id,
+                            toolsUsed: toolsBeforeCompact)
                         turnStartIndex = Self.turnStartIndexAfterRewrite(
                             messages: convo.messages,
                             turnMessageID: userMsg.id)
@@ -788,6 +863,9 @@ public actor AgentLoop {
                 await ExtensionRegistry.shared.turnEnd(conversation: convo, reason: "error")
                 await events(.finished(reason: "error: \(error.localizedDescription)"))
                 Self.fireStopHook(reason: "error", conversation: convo)
+                // G1 StopFailure — CC: "when the turn ends due to an API error".
+                // Fires alongside Stop; existing Stop behavior is unchanged.
+                Self.fireStopFailureHook(error: error, conversation: convo)
                 mcpServerPool = nil
                 throw error
             }
@@ -1206,6 +1284,31 @@ public actor AgentLoop {
                         events: events) || anyMutation
                 }
             }
+            // G1 PostToolBatch — CC: "after a batch of tool calls resolves".
+            // Fires once per dispatch batch (any tool in the batch may match
+            // the configured matcher); partial cancelled batches are skipped.
+            if !cancelledMidDispatch, !invocations.isEmpty {
+                // Extract locals first: `context` is inout here, and hooks
+                // must run off the actor (they block on a process semaphore,
+                // default 5s/handler).
+                let batchNames = invocations.map(\.name)
+                let batchIDs = invocations.map(\.id)
+                let batchRoot = context.projectRoot
+                let batchWorktree = context.worktreeRoot
+                let batchSessionID = convo.id.uuidString
+                let batchIteration = iteration
+                await Task.detached(priority: .userInitiated) {
+                    _ = HookDispatcher.postToolBatch(
+                        toolNames: batchNames,
+                        toolUseIDs: batchIDs,
+                        batchSummary: "iteration \(batchIteration): "
+                            + batchNames.joined(separator: ", "),
+                        projectRoot: batchRoot,
+                        worktreeRoot: batchWorktree,
+                        sessionId: batchSessionID
+                    )
+                }.value
+            }
             if !cancelledMidDispatch {
                 refill.recordToolTurn()
             }
@@ -1502,6 +1605,13 @@ public actor AgentLoop {
             case .allow:
                 break
             case .deny(let reason):
+                // G3-T1: recently-blocked log (MCP path).
+                BlockedActionLog.record(
+                    tool: inv.name,
+                    subject: toolArgs.stringOptional("command"),
+                    outcome: "denied",
+                    reason: reason,
+                    projectRoot: context.projectRoot?.path)
                 await events(.toolCompleted(id: inv.id, name: inv.name, label: label, isError: true))
                 return ToolResult(
                     content: "Permission denied: \(reason)",
@@ -1516,6 +1626,10 @@ public actor AgentLoop {
                     argumentsSummary: String(summary),
                     context: context)
                 if !gate.allowed {
+                    BlockedActionLog.record(
+                        tool: inv.name, subject: String(summary),
+                        outcome: "ask_denied", reason: gate.denialMessage,
+                        projectRoot: context.projectRoot?.path)
                     await events(.toolCompleted(id: inv.id, name: inv.name, label: label, isError: true))
                     return ToolResult(content: gate.denialMessage, isError: true)
                 }
@@ -1748,6 +1862,32 @@ public actor AgentLoop {
             }
         }
 
+        // G5: changed-on-disk detection (CC S15/T6c — non-blocking reminder
+        // when a file changed externally since the conversation last observed
+        // it). Mutators re-observe silently (own edits must never fire);
+        // successful reads detect, then re-observe.
+        if !config.rawMode, !result.isError {
+            if !result.mutatedPaths.isEmpty {
+                for path in result.mutatedPaths {
+                    await FileChangeTracker.shared.noteObserved(
+                        path: Self.resolvedPath(path, workingDirectory: context.workingDirectory),
+                        conversationID: convo.id)
+                }
+            } else if inv.name == "read_file" || inv.name == "read_file_range" {
+                let args = ChatLoop.parseToolArgs(inv.arguments)
+                let rawPath = (args["path"] as? String) ?? (args["file_path"] as? String)
+                if let rawPath {
+                    let resolved = Self.resolvedPath(rawPath,
+                                                     workingDirectory: context.workingDirectory)
+                    if let change = await FileChangeTracker.shared.detectExternalChange(
+                        path: resolved, conversationID: convo.id) {
+                        pendingNudges.append(SystemReminder.changedOnDisk(
+                            path: change.path, preview: change.preview))
+                    }
+                }
+            }
+        }
+
         // Buffer AutoVerify paths — flush after the full tool batch so we never
         // insert role=user between tool results (OpenAI pairing).
         if !result.mutatedPaths.isEmpty && !result.isError
@@ -1755,6 +1895,16 @@ public actor AgentLoop {
             pendingAutoVerifyPaths.append(contentsOf: result.mutatedPaths)
         }
         return mutated
+    }
+
+    /// G5: resolve a tool-reported path against the working directory
+    /// (mirrors ReadFileTool.resolvePath so tracker baselines and detections
+    /// use identical keys).
+    private static func resolvedPath(_ raw: String, workingDirectory: URL) -> String {
+        if (raw as NSString).isAbsolutePath {
+            return (raw as NSString).standardizingPath
+        }
+        return workingDirectory.appendingPathComponent(raw).standardizedFileURL.path
     }
 
     /// Append AutoVerify reminders after all tool results for this assistant turn.
@@ -1989,6 +2139,9 @@ public actor AgentLoop {
     }
 
     /// Persist FullReplace (then Semantic) after a context-overflow stream error.
+    /// G4: gated by PreCompact (blockable → MicroCompactor fallback, forced
+    /// only when still over budget with CC's verbatim string); PostCompact +
+    /// WireTranscript boundary record on every successful persisted rewrite.
     @discardableResult
     private func applyReactiveCompact(
         convo: inout Conversation,
@@ -1999,30 +2152,106 @@ public actor AgentLoop {
             systemPromptTokens: systemPromptTokens, messages: convo.messages)
         let budget = config.contextBudgetTokens ?? max(1, estimate / 2)
         var didShrink = false
-        if config.fullReplaceCompactEnabled && !config.rawMode {
-            let fr = await FullReplaceCompactor.compact(
-                convo.messages,
-                systemPromptTokens: systemPromptTokens,
-                budgetTokens: budget)
-            if fr.droppedCount > 0 {
-                convo.messages = fr.messages
-                didShrink = true
-                await events(.contextCompacted(
-                    summaryPreview: String(fr.summary.prefix(240)),
-                    droppedMessages: fr.droppedCount))
+        let compactStarted = Date()
+
+        // G4 PreCompact (trigger "auto") — matcher subject = trigger.
+        let preDecision = await Self.preCompactHook(
+            convo: convo, trigger: "auto")
+
+        if preDecision.allow {
+            if config.fullReplaceCompactEnabled && !config.rawMode {
+                let fr = await FullReplaceCompactor.compact(
+                    convo.messages,
+                    systemPromptTokens: systemPromptTokens,
+                    budgetTokens: budget)
+                if fr.droppedCount > 0 {
+                    convo.messages = fr.messages
+                    didShrink = true
+                    await events(.contextCompacted(
+                        summaryPreview: String(fr.summary.prefix(240)),
+                        droppedMessages: fr.droppedCount))
+                    await Self.firePostCompact(
+                        trigger: "auto", summary: fr.summary, conversation: convo)
+                    Self.recordBoundary(
+                        trigger: "auto", startedAt: compactStarted,
+                        preTokens: estimate,
+                        postTokens: ChatLoop.estimateTotalTokens(
+                            systemPromptTokens: systemPromptTokens,
+                            messages: convo.messages),
+                        dropped: fr.droppedCount, summary: fr.summary,
+                        preserved: convo.messages)
+                }
             }
-        }
-        if !didShrink {
-            let semantic = await SemanticCompactor.compact(
-                convo.messages,
-                systemPromptTokens: systemPromptTokens,
-                budgetTokens: budget)
-            if semantic.didCompact {
-                convo.messages = semantic.messages
+            if !didShrink {
+                let semantic = await SemanticCompactor.compact(
+                    convo.messages,
+                    systemPromptTokens: systemPromptTokens,
+                    budgetTokens: budget)
+                if semantic.didCompact {
+                    convo.messages = semantic.messages
+                    didShrink = true
+                    await events(.contextCompacted(
+                        summaryPreview: String((semantic.summary ?? "").prefix(240)),
+                        droppedMessages: semantic.droppedCount))
+                    await Self.firePostCompact(
+                        trigger: "auto",
+                        summary: semantic.summary ?? "",
+                        conversation: convo)
+                    Self.recordBoundary(
+                        trigger: "auto", startedAt: compactStarted,
+                        preTokens: estimate,
+                        postTokens: ChatLoop.estimateTotalTokens(
+                            systemPromptTokens: systemPromptTokens,
+                            messages: convo.messages),
+                        dropped: semantic.droppedCount,
+                        summary: semantic.summary ?? "",
+                        preserved: convo.messages)
+                }
+            }
+        } else {
+            // Blocked: elision-class fallback (MicroCompactor clears old tool
+            // bodies). Force full compaction with CC's verbatim string ONLY
+            // when still over budget after the fallback.
+            let micro = MicroCompactor.compact(convo)
+            let microEstimate = ChatLoop.estimateTotalTokens(
+                systemPromptTokens: systemPromptTokens, messages: micro.messages)
+            if microEstimate < estimate {
+                convo.messages = micro.messages
                 didShrink = true
-                await events(.contextCompacted(
-                    summaryPreview: String((semantic.summary ?? "").prefix(240)),
-                    droppedMessages: semantic.droppedCount))
+                let fallbackSummary =
+                    "[PreCompact hook blocked full compaction — micro-compacted]"
+                await Self.firePostCompact(
+                    trigger: "auto", summary: fallbackSummary, conversation: convo)
+                Self.recordBoundary(
+                    trigger: "auto", startedAt: compactStarted,
+                    preTokens: estimate, postTokens: microEstimate,
+                    dropped: 0, summary: fallbackSummary,
+                    preserved: convo.messages)
+            }
+            if microEstimate > budget,
+               config.fullReplaceCompactEnabled && !config.rawMode {
+                let fr = await FullReplaceCompactor.compact(
+                    convo.messages,
+                    systemPromptTokens: systemPromptTokens,
+                    budgetTokens: budget)
+                if fr.droppedCount > 0 {
+                    convo.messages = fr.messages
+                    didShrink = true
+                    await events(.info("Conversation too long, so it was compacted despite a PreCompact hook's block."))
+                    await events(.contextCompacted(
+                        summaryPreview: String(fr.summary.prefix(240)),
+                        droppedMessages: fr.droppedCount))
+                    await Self.firePostCompact(
+                        trigger: "auto", summary: fr.summary, conversation: convo)
+                    Self.recordBoundary(
+                        trigger: "auto", startedAt: compactStarted,
+                        preTokens: estimate,
+                        postTokens: ChatLoop.estimateTotalTokens(
+                            systemPromptTokens: systemPromptTokens,
+                            messages: convo.messages),
+                        dropped: fr.droppedCount, summary: fr.summary,
+                        preserved: convo.messages)
+                }
             }
         }
         return didShrink
@@ -2054,6 +2283,82 @@ public actor AgentLoop {
             projectRoot: conversation.projectRoot,
             worktreeRoot: conversation.worktreeRootURL
         )
+    }
+
+    /// G1: fire `HookDispatcher.stopFailure` when the turn ends on an API
+    /// error (CC: "when the turn ends due to an API error"). Fail-open.
+    private static func fireStopFailureHook(error: Error, conversation: Conversation) {
+        _ = HookDispatcher.stopFailure(
+            errorSummary: error.localizedDescription,
+            projectRoot: conversation.projectRoot,
+            worktreeRoot: conversation.worktreeRootURL,
+            sessionId: conversation.id.uuidString
+        )
+    }
+
+    // MARK: - G4 compaction helpers
+
+    /// Ordered, deduplicated tool names used across a message list —
+    /// feeds the restoration package's tools-used carry.
+    private static func toolsUsedIn(_ messages: [ChatMessage]) -> [String] {
+        var seen: [String] = []
+        for message in messages {
+            for call in message.toolCalls where !seen.contains(call.name) {
+                seen.append(call.name)
+            }
+        }
+        return seen
+    }
+
+    /// G4 PreCompact, run off the actor — hooks block on a process
+    /// semaphore (default 5s/handler); awaiting here keeps a slow hook
+    /// from stalling the AgentLoop actor. Fail-open lives in the dispatcher.
+    private static func preCompactHook(convo: Conversation,
+                                       trigger: String) async -> HookDecision {
+        await Task.detached(priority: .userInitiated) {
+            HookDispatcher.preCompact(
+                trigger: trigger,
+                projectRoot: convo.projectRoot,
+                worktreeRoot: convo.worktreeRootURL,
+                sessionId: convo.id.uuidString)
+        }.value
+    }
+
+    /// G4: fire PostCompact (fail-open inside the dispatcher). Fires on
+    /// every successful persisted/wire compaction, including PreCompact-
+    /// blocked fallbacks (a compaction did happen). Runs off the actor
+    /// (same blocking-hook rule as preCompactHook).
+    private static func firePostCompact(trigger: String, summary: String,
+                                        conversation: Conversation) async {
+        let convo = conversation
+        await Task.detached(priority: .userInitiated) {
+            _ = HookDispatcher.postCompact(
+                trigger: trigger,
+                summary: summary,
+                projectRoot: convo.projectRoot,
+                worktreeRoot: convo.worktreeRootURL,
+                sessionId: convo.id.uuidString
+            )
+        }.value
+    }
+
+    /// G4: record the CC-shaped compaction boundary in the wire transcript
+    /// (S14 metadata: trigger, pre/post tokens, cumulative dropped,
+    /// duration, preserved segment head/anchor/tail).
+    private static func recordBoundary(
+        trigger: String, startedAt: Date, preTokens: Int, postTokens: Int,
+        dropped: Int, summary: String, preserved: [ChatMessage]
+    ) {
+        WireTranscript.recordCompactionBoundary(
+            trigger: trigger,
+            preTokens: preTokens,
+            postTokens: postTokens,
+            durationMs: max(0, Int(Date().timeIntervalSince(startedAt) * 1000)),
+            droppedMessages: dropped,
+            summaryPreview: String(summary.prefix(240)),
+            preservedHeadUuid: preserved.first.map { $0.id.uuidString },
+            preservedAnchorUuid: preserved.dropFirst().first.map { $0.id.uuidString },
+            preservedTailUuid: preserved.last.map { $0.id.uuidString })
     }
 
     // MARK: - Canonical stop reasons (P4)

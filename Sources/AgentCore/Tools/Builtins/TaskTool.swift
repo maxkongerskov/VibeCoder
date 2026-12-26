@@ -192,6 +192,21 @@ public struct TaskTool: Tool {
         let mailboxAgentId = AgentMailbox.makeAgentId(subagentUUID)
         let subagentId = mailboxAgentId
         let jobDescription = "\(resolvedTypeLabel): \(description)"
+        // G1 SubagentStart — CC: "when a subagent (Agent tool call) is
+        // started". DENY-CAPABLE (CC `subagent_spawn_denied_by_hook`):
+        // checked before job registration so a denial leaves no orphan.
+        let subagentStartDecision = HookDispatcher.subagentStart(
+            agentId: mailboxAgentId,
+            agentType: resolvedTypeLabel,
+            projectRoot: context.projectRoot,
+            worktreeRoot: worktreeRoot,
+            sessionId: context.conversationID.uuidString)
+        if !subagentStartDecision.allow {
+            return ToolResult(
+                content: subagentStartDecision.message
+                    ?? "Subagent spawn denied by hook: \(resolvedTypeLabel)",
+                isError: true)
+        }
         do {
             _ = try await BackgroundJobManager.shared.registerSubagent(
                 id: subagentUUID,
@@ -246,7 +261,8 @@ public struct TaskTool: Tool {
                     createdIsolation: isolationCreated,
                     thinking: thinkingCapture,
                     profileSettings: profileCapture,
-                    mailboxAgentId: mailboxIdCapture
+                    mailboxAgentId: mailboxIdCapture,
+                    typeLabel: typeLabel
                 )
             }
             await BackgroundJobManager.shared.updateSubagentOutput(
@@ -299,7 +315,8 @@ public struct TaskTool: Tool {
             createdIsolation: isolationCreated,
             thinking: thinkingCapture,
             profileSettings: profileCapture,
-            mailboxAgentId: mailboxIdCapture
+            mailboxAgentId: mailboxIdCapture,
+            typeLabel: typeLabel
         )
 
         let durationMs = Int(Date().timeIntervalSince(start) * 1000)
@@ -376,7 +393,8 @@ public struct TaskTool: Tool {
         createdIsolation: CreatedWorktree?,
         thinking: ThinkingRequestConfig? = nil,
         profileSettings: AgentProfileSettings = .empty,
-        mailboxAgentId: String? = nil
+        mailboxAgentId: String? = nil,
+        typeLabel: String = "task"
     ) async -> RunOutcome {
         let result = await SubAgentRunner.run(
             prompt: prompt,
@@ -400,6 +418,19 @@ public struct TaskTool: Tool {
             thinking: thinking,
             profileSettings: profileSettings,
             mailboxAgentId: mailboxAgentId
+        )
+
+        // G1 SubagentStop — CC: "right before a subagent (Agent tool call)
+        // concludes its response". Fires for every completion mode
+        // (completed/failed/cancelled/stalled) since both modes funnel
+        // through here. Transcript path stays empty: VC keeps subagent
+        // transcripts in the session store, not per-agent files.
+        _ = HookDispatcher.subagentStop(
+            agentId: mailboxAgentId ?? AgentMailbox.makeAgentId(subagentUUID),
+            agentType: typeLabel,
+            projectRoot: projectRoot,
+            worktreeRoot: worktreeRoot,
+            sessionId: parentConversationID?.uuidString
         )
 
         // Parent / job snapshot: summary only (truncate full transcript noise).

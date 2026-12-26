@@ -82,6 +82,15 @@ public actor AgentSession {
 
         turnState = TurnState(start: Date())
 
+        // G2 wire transcript: bind the audit recorder to this conversation
+        // for the turn (observer-only; defer closes it on every exit path,
+        // including cancel and throw).
+        WireTranscript.beginTurn(conversationId: conversation.id,
+                                 executionMode: definition.loopConfig.executionMode?.rawValue,
+                                 modelId: definition.model.id,
+                                 turnStart: turnState?.start ?? Date())
+        defer { WireTranscript.endTurn() }
+
         // Emit turn start. The user message is wrapped, appended, and
         // emitted by `AgentLoop.run()` below — doing it here too would
         // add the message twice (once in this layer, once inside
@@ -120,6 +129,7 @@ public actor AgentSession {
 
                 // Convert and forward.
                 for event in AgentEvent.from(loopEvent) {
+                    WireTranscript.ingest(event)
                     await onEvent(event)
                 }
             }

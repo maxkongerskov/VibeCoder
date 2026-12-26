@@ -66,6 +66,15 @@ public enum HookConfigStore: Sendable {
         HookDispatcher.eventPostToolUse,
         HookDispatcher.eventPostToolUseFailure,
         HookDispatcher.eventStop,
+        // G1 additions (CC-compatible).
+        HookDispatcher.eventPostToolBatch,
+        HookDispatcher.eventSessionEnd,
+        HookDispatcher.eventStopFailure,
+        HookDispatcher.eventSubagentStart,
+        HookDispatcher.eventSubagentStop,
+        // G4 compaction hooks.
+        HookDispatcher.eventPreCompact,
+        HookDispatcher.eventPostCompact,
     ]
 
     /// User-scope JSON the dispatcher executes (`~/.vibecoder/hooks.json`).
@@ -193,6 +202,21 @@ public enum HookConfigStore: Sendable {
             return HookDispatcher.eventPermissionRequest
         case HookDispatcher.eventPostToolUseFailure, "post_tool_use_failure", "postToolUseFailure":
             return HookDispatcher.eventPostToolUseFailure
+        case HookDispatcher.eventPostToolBatch, "post_tool_batch", "postToolBatch":
+            return HookDispatcher.eventPostToolBatch
+        case HookDispatcher.eventSessionEnd, "session_end", "sessionEnd":
+            return HookDispatcher.eventSessionEnd
+        case HookDispatcher.eventStopFailure, "stop_failure", "stopFailure":
+            return HookDispatcher.eventStopFailure
+        case HookDispatcher.eventSubagentStart, "subagent_start", "subagentStart":
+            return HookDispatcher.eventSubagentStart
+        case HookDispatcher.eventSubagentStop, "subagent_stop", "subagentStop":
+            return HookDispatcher.eventSubagentStop
+        // NOTE: bare "pre"/"post" stay Pre/PostToolUse aliases (G1 order).
+        case HookDispatcher.eventPreCompact, "pre_compact", "preCompact":
+            return HookDispatcher.eventPreCompact
+        case HookDispatcher.eventPostCompact, "post_compact", "postCompact":
+            return HookDispatcher.eventPostCompact
         default:
             return raw
         }
@@ -241,7 +265,14 @@ public enum HookConfigStore: Sendable {
             stop: groups(HookDispatcher.eventStop),
             notification: groups(HookDispatcher.eventNotification),
             permissionRequest: groups(HookDispatcher.eventPermissionRequest),
-            postToolUseFailure: groups(HookDispatcher.eventPostToolUseFailure)
+            postToolUseFailure: groups(HookDispatcher.eventPostToolUseFailure),
+            postToolBatch: groups(HookDispatcher.eventPostToolBatch),
+            sessionEnd: groups(HookDispatcher.eventSessionEnd),
+            stopFailure: groups(HookDispatcher.eventStopFailure),
+            subagentStart: groups(HookDispatcher.eventSubagentStart),
+            subagentStop: groups(HookDispatcher.eventSubagentStop),
+            preCompact: groups(HookDispatcher.eventPreCompact),
+            postCompact: groups(HookDispatcher.eventPostCompact)
         )
     }
 
@@ -270,6 +301,13 @@ public enum HookConfigStore: Sendable {
             + flatten(HookDispatcher.eventNotification, config.notification)
             + flatten(HookDispatcher.eventPermissionRequest, config.permissionRequest)
             + flatten(HookDispatcher.eventPostToolUseFailure, config.postToolUseFailure)
+            + flatten(HookDispatcher.eventPostToolBatch, config.postToolBatch)
+            + flatten(HookDispatcher.eventSessionEnd, config.sessionEnd)
+            + flatten(HookDispatcher.eventStopFailure, config.stopFailure)
+            + flatten(HookDispatcher.eventSubagentStart, config.subagentStart)
+            + flatten(HookDispatcher.eventSubagentStop, config.subagentStop)
+            + flatten(HookDispatcher.eventPreCompact, config.preCompact)
+            + flatten(HookDispatcher.eventPostCompact, config.postCompact)
     }
 
     // MARK: - File IO
@@ -527,7 +565,14 @@ public enum HookConfigStore: Sendable {
              HookDispatcher.eventStop,
              HookDispatcher.eventNotification,
              HookDispatcher.eventPermissionRequest,
-             HookDispatcher.eventPostToolUseFailure:
+             HookDispatcher.eventPostToolUseFailure,
+             HookDispatcher.eventPostToolBatch,
+             HookDispatcher.eventSessionEnd,
+             HookDispatcher.eventStopFailure,
+             HookDispatcher.eventSubagentStart,
+             HookDispatcher.eventSubagentStop,
+             HookDispatcher.eventPreCompact,
+             HookDispatcher.eventPostCompact:
             return canon != key || knownEventNames.contains(key)
         default:
             return false
@@ -544,6 +589,13 @@ public enum HookConfigStore: Sendable {
         HookDispatcher.eventNotification, "notification",
         HookDispatcher.eventPermissionRequest, "permission_request", "permissionRequest",
         HookDispatcher.eventPostToolUseFailure, "post_tool_use_failure", "postToolUseFailure",
+        HookDispatcher.eventPostToolBatch, "post_tool_batch", "postToolBatch",
+        HookDispatcher.eventSessionEnd, "session_end", "sessionEnd",
+        HookDispatcher.eventStopFailure, "stop_failure", "stopFailure",
+        HookDispatcher.eventSubagentStart, "subagent_start", "subagentStart",
+        HookDispatcher.eventSubagentStop, "subagent_stop", "subagentStop",
+        HookDispatcher.eventPreCompact, "pre_compact", "preCompact",
+        HookDispatcher.eventPostCompact, "post_compact", "postCompact",
     ]
 
     private static func editorSortIndex(_ key: String) -> Int {

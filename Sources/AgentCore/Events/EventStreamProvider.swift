@@ -63,10 +63,17 @@ public final class LoopEventStreamProvider: EventStreamProvider, @unchecked Send
         config: AgentLoop.Configuration,
         events: @escaping @Sendable (AgentEvent) async -> Void
     ) async throws -> Conversation {
+        // G2 wire transcript: observer-only binding for this turn.
+        WireTranscript.beginTurn(conversationId: conversation.id,
+                                 executionMode: config.executionMode?.rawValue,
+                                 modelId: model.id)
+        defer { WireTranscript.endTurn() }
+
         // Wrap the LoopEvent callback to convert each event into AgentEvent.
         let agentEvents: @Sendable (LoopEvent) async -> Void = { loopEvent in
             let agentEvents = AgentEvent.from(loopEvent)
             for event in agentEvents {
+                WireTranscript.ingest(event)
                 await events(event)
             }
         }

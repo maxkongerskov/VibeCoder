@@ -26,12 +26,27 @@ public actor SkillToolGate {
     /// Stored set always includes `loadSkillName`.
     private var allowlistByConversation: [UUID: Set<String>] = [:]
 
+    /// G4: conversationID → successfully loaded skill names (ordered, deduped).
+    /// Feeds the compaction restoration package (CC `invoked_skills`).
+    private var invokedByConversation: [UUID: [String]] = [:]
+
     public init() {}
 
     /// Replace the gate for this conversation (last successful `load_skill` wins).
     /// Empty / whitespace-only `allowedTools` clears the restriction.
     /// Always unions `loadSkillName` so a later skill can replace the gate.
-    public func record(allowedTools: [String], conversationID: UUID) {
+    /// `skillName` (G4, additive) records the invoked-skill name for the
+    /// restoration package regardless of allowlist outcome.
+    public func record(allowedTools: [String], conversationID: UUID,
+                       skillName: String? = nil) {
+        if let skillName {
+            let name = skillName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty {
+                var invoked = invokedByConversation[conversationID] ?? []
+                if !invoked.contains(name) { invoked.append(name) }
+                invokedByConversation[conversationID] = invoked
+            }
+        }
         guard let names = SkillDiscovery.sessionToolAllowlist(from: allowedTools) else {
             allowlistByConversation.removeValue(forKey: conversationID)
             return
@@ -39,6 +54,11 @@ public actor SkillToolGate {
         var allowed = names
         allowed.insert(Self.loadSkillName)
         allowlistByConversation[conversationID] = allowed
+    }
+
+    /// G4: skill names successfully loaded this conversation (ordered).
+    public func invokedSkillNames(conversationID: UUID) -> [String] {
+        invokedByConversation[conversationID] ?? []
     }
 
     /// Allowlist in force for this conversation, if any (includes `load_skill`).
@@ -77,5 +97,6 @@ public actor SkillToolGate {
     /// surfaces). Does not write or read conversation JSON.
     public func clear(conversationID: UUID) {
         allowlistByConversation.removeValue(forKey: conversationID)
+        invokedByConversation.removeValue(forKey: conversationID)
     }
 }

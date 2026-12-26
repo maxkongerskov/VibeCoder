@@ -99,7 +99,8 @@ public struct LoadSkillTool: Tool {
         // Empty allowed-tools clears the in-session gate (not written to JSON).
         await SkillToolGate.shared.record(
             allowedTools: skill.allowedTools,
-            conversationID: context.conversationID
+            conversationID: context.conversationID,
+            skillName: skill.name   // G4: invoked-skill registry for restoration
         )
         return ToolResult(content: message, isError: false)
     }

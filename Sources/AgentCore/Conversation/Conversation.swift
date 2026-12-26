@@ -108,6 +108,19 @@ public struct Conversation: Codable, Identifiable, Sendable {
     /// otherwise in-memory only).
     public var sessionReadPaths: Set<String>
 
+    /// G4: set by manual /compact (App layer, persisted rewrite between
+    /// turns) so the next loop turn re-injects the post-compaction
+    /// restoration package (recent files, invoked skills, tools-used
+    /// carry). Cleared by the loop when consumed; additive Codable,
+    /// default false.
+    public var pendingPostCompactRestoration: Bool
+
+    /// Compaction boundary marker: the UUID of the first message in the
+    /// "active" (post-compaction) set. Messages before this are preserved
+    /// in the UI but excluded from model context. nil = no compaction yet.
+    /// Set by manual /compact; additive Codable, default nil.
+    public var compactionBoundaryMessageId: UUID?
+
     public init(id: UUID = UUID(),
                 title: String = "New conversation",
                 createdAt: Date = Date(),
@@ -126,7 +139,9 @@ public struct Conversation: Codable, Identifiable, Sendable {
                 railUserPreference: Bool? = nil,
                 attachedSkillIds: [UUID] = [],
                 stickyContextPins: [StickyContextPinRecord] = [],
-                sessionReadPaths: Set<String> = []) {
+                sessionReadPaths: Set<String> = [],
+                pendingPostCompactRestoration: Bool = false,
+                compactionBoundaryMessageId: UUID? = nil) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
@@ -146,6 +161,8 @@ public struct Conversation: Codable, Identifiable, Sendable {
         self.attachedSkillIds = attachedSkillIds
         self.stickyContextPins = stickyContextPins
         self.sessionReadPaths = sessionReadPaths
+        self.pendingPostCompactRestoration = pendingPostCompactRestoration
+        self.compactionBoundaryMessageId = compactionBoundaryMessageId
     }
 
     enum CodingKeys: String, CodingKey {
@@ -153,7 +170,8 @@ public struct Conversation: Codable, Identifiable, Sendable {
              worktreeBranch, worktreeOptOut, systemPromptOverride,
              samplingOverride, unlockedDeferredTools,
              pinned, archived, orchestratorBriefs, railUserPreference,
-             attachedSkillIds, stickyContextPins, sessionReadPaths
+             attachedSkillIds, stickyContextPins, sessionReadPaths,
+             pendingPostCompactRestoration, compactionBoundaryMessageId
     }
 
     public init(from decoder: Decoder) throws {
@@ -181,6 +199,52 @@ public struct Conversation: Codable, Identifiable, Sendable {
         self.attachedSkillIds = try c.decodeIfPresent([UUID].self, forKey: .attachedSkillIds) ?? []
         self.stickyContextPins = try c.decodeIfPresent([StickyContextPinRecord].self, forKey: .stickyContextPins) ?? []
         self.sessionReadPaths = try c.decodeIfPresent(Set<String>.self, forKey: .sessionReadPaths) ?? []
+        self.pendingPostCompactRestoration = try c.decodeIfPresent(Bool.self, forKey: .pendingPostCompactRestoration) ?? false
+        self.compactionBoundaryMessageId = try c.decodeIfPresent(UUID.self, forKey: .compactionBoundaryMessageId)
+    }
+
+    /// Returns the "active" messages for model context: from the compaction
+    /// boundary onward. When no boundary is set, returns all messages.
+    /// Messages before the boundary remain visible in the UI but are excluded
+    /// from model context after manual /compact.
+    public var activeMessages: [ChatMessage] {
+        guard let boundaryID = compactionBoundaryMessageId,
+              let boundaryIndex = messages.firstIndex(where: { $0.id == boundaryID }) else {
+            return messages
+        }
+        return Array(messages[boundaryIndex...])
+    }
+
+    /// Applies the result of a manual `/compact` while keeping every
+    /// pre-compact message visible in the UI.
+    ///
+    /// `compacted` is `SemanticCompactor.compact` output. Depending on the
+    /// path it is either `[fresh summary] + kept original suffix` (summary
+    /// path — the summary has a NEW id) or ID-preserving elided originals
+    /// (elision fallback). The boundary is pinned to the first compacted
+    /// message whose identity exists in the original transcript; without
+    /// this identity check the fresh summary id is never found and the
+    /// boundary falls to the end, leaving `activeMessages` as just the
+    /// summary marker (silently dropping every kept recent turn).
+    /// Returns the inserted summary-boundary message.
+    @discardableResult
+    public mutating func applyManualCompactionBoundary(
+        compacted: [ChatMessage],
+        summaryText: String
+    ) -> ChatMessage {
+        let summaryMessage = ChatMessage(
+            role: .system,
+            content: "[Compacted: \(summaryText)]")
+        let originalIDs = Set(messages.map(\.id))
+        if let firstKeptID = compacted.first(where: { originalIDs.contains($0.id) })?.id,
+           let boundaryIndex = messages.firstIndex(where: { $0.id == firstKeptID }) {
+            messages.insert(summaryMessage, at: boundaryIndex)
+        } else {
+            // Compactor kept no original message (e.g. summary-only result).
+            messages.append(summaryMessage)
+        }
+        compactionBoundaryMessageId = summaryMessage.id
+        return summaryMessage
     }
 
     /// The on-disk path of the worktree associated with this conversation,

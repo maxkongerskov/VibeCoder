@@ -265,6 +265,12 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// Settings → Advanced to see raw model strings. Does not rewrite prose.
     public var cleanModelChrome: Bool
 
+    /// When true, emits a Claude-Code-shaped JSONL audit transcript per
+    /// conversation (`rollout/wire-<conversationId>.jsonl`). Opt-in, off by
+    /// default; observer-only — never affects loop behavior (G2 wire
+    /// transcript, HANDOFF/claude-parity-2026-12-11).
+    public var wireTranscriptEnabled: Bool
+
     // MARK: - Orchestrator / Worker roles (two-model architecture)
     //
     // When `orchestratorEnabled` is true, a small instruct "orchestrator"
@@ -341,6 +347,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         chatFontScale: Double = 1.0,
         playfulWaitingLabels: Bool = false,
         cleanModelChrome: Bool = true,
+        wireTranscriptEnabled: Bool = false,
         orchestratorEnabled: Bool = false,
         orchestratorBackend: BackendIdentifier = .lmStudio,
         orchestratorModelID: String = "",
@@ -401,6 +408,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.chatFontScale = chatFontScale
         self.playfulWaitingLabels = playfulWaitingLabels
         self.cleanModelChrome = cleanModelChrome
+        self.wireTranscriptEnabled = wireTranscriptEnabled
         self.customEndpoint = customEndpoint
         self.customAPIKey = customAPIKey
         self.xaiAPIKey = xaiAPIKey
@@ -436,6 +444,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
              hasCompletedOnboarding, crashReportingEnabled, notificationsEnabled,
              cloudBotsEnabled, computerUseEnabled, browserUseEnabled,
              colorScheme, chatFontScale, playfulWaitingLabels, cleanModelChrome,
+             wireTranscriptEnabled,
              orchestratorEnabled, orchestratorBackend, orchestratorModelID,
              workerBackend, workerModelID,
              orchestratorBackendSet, workerBackendSet,
@@ -498,6 +507,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.chatFontScale = try c.decodeIfPresent(Double.self, forKey: .chatFontScale) ?? 1.0
         self.playfulWaitingLabels = try c.decodeIfPresent(Bool.self, forKey: .playfulWaitingLabels) ?? false
         self.cleanModelChrome = try c.decodeIfPresent(Bool.self, forKey: .cleanModelChrome) ?? true
+        self.wireTranscriptEnabled = try c.decodeIfPresent(Bool.self, forKey: .wireTranscriptEnabled) ?? false
         self.customEndpoint = try c.decodeIfPresent(String.self, forKey: .customEndpoint) ?? "http://127.0.0.1:1234/v1"
         self.customAPIKey = try c.decodeIfPresent(String.self, forKey: .customAPIKey) ?? ""
         self.xaiAPIKey = try c.decodeIfPresent(String.self, forKey: .xaiAPIKey) ?? ""

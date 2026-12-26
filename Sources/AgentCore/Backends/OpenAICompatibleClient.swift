@@ -409,6 +409,17 @@ public actor OpenAICompatibleClient {
                 )
             )
         }
+        // G2 wire transcript: CC-shaped audit entry for the settled attempt
+        // (blobs + shape + api-request). Observer-only; never throws.
+        if WireTranscript.isEnabled {
+            WireTranscript.recordSettledRequest(
+                streamID: streamID,
+                body: body,
+                finishReason: finishReason,
+                promptTokens: promptTokens,
+                completionTokens: completionTokens,
+                error: recordError)
+        }
     }
 
     private static func accumulateModelIO(

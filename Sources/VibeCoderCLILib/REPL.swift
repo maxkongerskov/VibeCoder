@@ -53,6 +53,7 @@ public struct REPL {
         }
         fputs("Type /help. Ctrl+C cancels the current turn (returns to ›); at the prompt it exits.\n", stderr)
 
+        var sessionEndReason = "eof"
         while true {
             fputs("› ", stdout)
             fflush(stdout)
@@ -68,6 +69,7 @@ public struct REPL {
             if trimmed.isEmpty { continue }
             if trimmed == "/exit" || trimmed == "/quit" {
                 try await store.save(conversation)
+                sessionEndReason = "user_exit"
                 break
             }
             if trimmed == "/help" {
@@ -110,6 +112,17 @@ public struct REPL {
                 }
             }
         }
+
+        // G1 SessionEnd — the CLI session is over (EOF or /exit). Fires once
+        // with the reason (S16 payload); fail-open inside the dispatcher.
+        // App-lifecycle wiring is a documented follow-up (no terminate
+        // observer exists in App yet).
+        _ = HookDispatcher.sessionEnd(
+            reason: sessionEndReason,
+            projectRoot: conversation.projectRoot,
+            worktreeRoot: conversation.worktreeRootURL,
+            sessionId: conversation.id.uuidString
+        )
     }
 
     /// Always probes `listModels` before returning a descriptor (F3).

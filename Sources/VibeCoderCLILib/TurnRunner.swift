@@ -175,6 +175,14 @@ public struct TurnRunner: Sendable {
         let loop = AgentLoop(backend: backend, model: model, config: loopConfig)
         let printer = EventPrinter()
 
+        // G2 wire transcript: bind this turn (observer-only; isEnabled is
+        // already set from settings by AgentRunBootstrap.prepareChatRun).
+        WireTranscript.beginTurn(conversationId: conversation.id,
+                                 executionMode: loopConfig.executionMode?.rawValue,
+                                 modelId: model.id,
+                                 turnStart: Date())
+        defer { WireTranscript.endTurn() }
+
         let handle = cancel ?? TurnCancelHandle()
         let sigint = TurnSIGINT.install(cancelling: handle)
         defer { sigint.restore() }
@@ -186,6 +194,7 @@ public struct TurnRunner: Sendable {
                 sampling: sampling
             ) { event in
                 printer.handle(event)
+                WireTranscript.ingestLoopEvent(event)
             }
         }
         handle.attach(work)

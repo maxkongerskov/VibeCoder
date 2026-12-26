@@ -12,12 +12,34 @@ public actor SessionReadTracker {
 
     private var byConversation: [UUID: Set<String>] = [:]
 
+    /// G4 (campaign HANDOFF/claude-parity-2026-12-11): ordered recently-used
+    /// paths, most recent last, capped. The compaction restoration package
+    /// re-reads the top N (CC "recently-used files re-read automatically").
+    private var recentByConversation: [UUID: [String]] = [:]
+    private static let recentCap = 50
+
     public func recordRead(path: String, conversationID: UUID) {
         let norm = SafeModeConfig.normalizePath(path)
         guard !norm.isEmpty else { return }
         var set = byConversation[conversationID] ?? []
         set.insert(norm)
         byConversation[conversationID] = set
+        noteRecent(norm, conversationID: conversationID)
+    }
+
+    private func noteRecent(_ norm: String, conversationID: UUID) {
+        var list = recentByConversation[conversationID] ?? []
+        list.removeAll { $0 == norm }
+        list.append(norm)
+        if list.count > Self.recentCap {
+            list.removeFirst(list.count - Self.recentCap)
+        }
+        recentByConversation[conversationID] = list
+    }
+
+    /// G4: recently read paths, MOST RECENT FIRST, up to `limit`.
+    public func recentPaths(conversationID: UUID, limit: Int = 10) -> [String] {
+        Array((recentByConversation[conversationID] ?? []).suffix(limit).reversed())
     }
 
     /// Union persisted / decoded paths into the in-memory set (conversation resume).
@@ -30,6 +52,11 @@ public actor SessionReadTracker {
         }
         if !set.isEmpty {
             byConversation[conversationID] = set
+        }
+        // G4: seeded (legacy/resumed) paths also become recency candidates.
+        for path in paths {
+            let norm = SafeModeConfig.normalizePath(path)
+            if !norm.isEmpty { noteRecent(norm, conversationID: conversationID) }
         }
     }
 
@@ -64,5 +91,6 @@ public actor SessionReadTracker {
 
     public func clear(conversationID: UUID) {
         byConversation.removeValue(forKey: conversationID)
+        recentByConversation.removeValue(forKey: conversationID)
     }
 }

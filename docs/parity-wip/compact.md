@@ -189,3 +189,71 @@ On stream error: `ContextOverflowClassifier` → one reactive compact +
 `recordCompact()` + retry the same step (unless breaker trips).
 
 On a completed real tool-result batch: `refill.recordToolTurn()`.
+
+---
+
+## 7. G4 — restoration package, boundary records, compact hooks (landed 2026-12-11)
+
+Campaign: `HANDOFF/claude-parity-2026-12-11/` Phase 3. Spec: `specs/G4-compaction.md`
+(CC wire truth: QA log S14). Evidence: `docs/orchestration/2026-12-11-g4-compaction.md`.
+
+### Triggers (behavior preserved, mapping documented)
+
+| CC | VC | Notes |
+|---|---|---|
+| proximity ≈96% of min(window, modelMax) | `autoCompactThresholdPercent` (default 70, user-settable to ~96) via `ContextBudget.resolveForChatRun` → `contextBudgetTokens` → `shouldCompact` | VC's default is MORE conservative (headroom for local models). The 0.96 proximity is a settings choice, not new code. `shouldCompact(thresholdFraction:)` remains the hook for a future per-path proximity knob. |
+| manual `/compact` | `ChatViewModel+SlashCommands.handleCompact` | Unchanged semantics + G4 wiring below. |
+| idle compaction | **deferred** (greenfield, app-level; CC never live-observed it either) | |
+| reactive overflow | `ContextOverflowClassifier` → `applyReactiveCompact` | Unchanged trigger + G4 wiring below. |
+
+### Boundary records (`WireTranscript.recordCompactionBoundary`)
+
+CC `system/compact_boundary` metadata (S14): `{trigger, preTokens, postTokens,
+cumulativeDroppedTokens, durationMs, droppedMessages, summaryPreview,
+preservedSegment{headUuid, anchorUuid, tailUuid}}`. Recorded on every
+**persisted** rewrite: reactive compact (AgentLoop) + manual /compact (App).
+Wire-only proactive compaction records NO boundary (persisted transcript
+untouched — documented deviation). Cumulative dropped tokens accumulate
+per conversation, reset on conversation change.
+
+### Restoration package (`Compaction/CompactionRestoration.swift`)
+
+After a persisted rewrite, the next iteration's nudges carry the CC-shaped
+package: `<tools-used-before-summary>` carry · recently-used files re-read
+from disk (`SessionReadTracker.recentPaths`, top 5, ≤32KB each) · invoked
+skills re-resolved (`SkillToolGate.invokedSkillNames` → `SkillDiscovery.byName`
++ `formatSkillMessage`) · environment line (workingDirectory/isWorktree/
+isGitRepo/model) · skill index + project instructions (existing refresh
+components, superset of CC's skill_listing). Text rides the established
+`pendingNudges` → system-prompt channel (VC has no in-loop attachment
+channel; ContextAttachment is App-layer only — documented deviation).
+Manual compaction crosses turns via `Conversation.pendingPostCompactRestoration`
+(additive Codable flag, default false; consumed + cleared by the loop).
+Registries: `SessionReadTracker` gained ordered recency (capped 50, most
+recent first); `SkillToolGate` gained invoked-skill names (additive
+`record(...skillName:)` param).
+
+### Compact hooks (matcher subject = trigger `"manual"`/`"auto"`)
+
+- `HookDispatcher.preCompact(trigger:projectRoot:worktreeRoot:sessionId:)` —
+  DENY-CAPABLE. Reactive deny path: MicroCompactor fallback → if still over
+  budget, forced FullReplace with CC's verbatim
+  `"Conversation too long, so it was compacted despite a PreCompact hook's block."`
+  Proactive deny: structural paths skipped, elision-only (`compactHistory`).
+  Manual deny: rewrite skipped, `.handled` with the hook message.
+- `HookDispatcher.postCompact(trigger:summary:...)` — fires on every
+  successful compaction including fallbacks (S16: receives summary;
+  payload `trigger` + `summary` ≤8KB).
+- Fires: proactive FR/Semantic (one PreCompact fire per iteration attempt),
+  reactive (`applyReactiveCompact` entry), manual (App, before the Task).
+- Config: nested + flat aliases (`PreCompact`/`pre_compact`/`preCompact`;
+  bare `pre`/`post` REMAIN Pre/PostToolUse aliases).
+
+### Tests
+
+`Tests/AgentCoreTests/CompactionG4Tests.swift` (7): hook payloads + trigger
+matchers; deny returned; restoration build (tools carry dedup, file re-read,
+model identity); empty-package safety; manual-flag → system-prompt nudge;
+reactive path (Pre/Post fire, boundary metadata + cumulative math,
+.contextCompacted event, rewrite shrinks); deny → forced verbatim fallback.
+`WireTranscriptTests` boundary tests (2). Full `swift test` green.

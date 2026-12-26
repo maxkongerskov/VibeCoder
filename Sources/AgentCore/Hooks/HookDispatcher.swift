@@ -242,6 +242,15 @@ public struct HookConfigFile: Equatable, Sendable {
     /// ZCode events — parsed so config.json can declare them without crashing.
     public var permissionRequest: [HookMatcherGroup]
     public var postToolUseFailure: [HookMatcherGroup]
+    /// G1 additions (CC-compatible). Parsed fail-open like the rest.
+    public var postToolBatch: [HookMatcherGroup]
+    public var sessionEnd: [HookMatcherGroup]
+    public var stopFailure: [HookMatcherGroup]
+    public var subagentStart: [HookMatcherGroup]
+    public var subagentStop: [HookMatcherGroup]
+    /// G4 compaction hooks (matcher subject = trigger "manual"/"auto").
+    public var preCompact: [HookMatcherGroup]
+    public var postCompact: [HookMatcherGroup]
 
     public init(
         pre: [HookMatcherGroup] = [],
@@ -251,7 +260,14 @@ public struct HookConfigFile: Equatable, Sendable {
         stop: [HookMatcherGroup] = [],
         notification: [HookMatcherGroup] = [],
         permissionRequest: [HookMatcherGroup] = [],
-        postToolUseFailure: [HookMatcherGroup] = []
+        postToolUseFailure: [HookMatcherGroup] = [],
+        postToolBatch: [HookMatcherGroup] = [],
+        sessionEnd: [HookMatcherGroup] = [],
+        stopFailure: [HookMatcherGroup] = [],
+        subagentStart: [HookMatcherGroup] = [],
+        subagentStop: [HookMatcherGroup] = [],
+        preCompact: [HookMatcherGroup] = [],
+        postCompact: [HookMatcherGroup] = []
     ) {
         self.pre = pre
         self.post = post
@@ -261,6 +277,13 @@ public struct HookConfigFile: Equatable, Sendable {
         self.notification = notification
         self.permissionRequest = permissionRequest
         self.postToolUseFailure = postToolUseFailure
+        self.postToolBatch = postToolBatch
+        self.sessionEnd = sessionEnd
+        self.stopFailure = stopFailure
+        self.subagentStart = subagentStart
+        self.subagentStop = subagentStop
+        self.preCompact = preCompact
+        self.postCompact = postCompact
     }
 
     public static let empty = HookConfigFile()
@@ -286,6 +309,18 @@ public enum HookDispatcher {
     public static let eventPostToolUseFailure = "PostToolUseFailure"
     public static let eventStop = "Stop"
     public static let eventNotification = "Notification"
+
+    // G1 additions — CC 2.1.341-compatible names (S2b/S16 evidence; campaign
+    // HANDOFF/claude-parity-2026-12-11, specs/G1-hooks.md).
+    public static let eventPostToolBatch = "PostToolBatch"
+    public static let eventSessionEnd = "SessionEnd"
+    public static let eventStopFailure = "StopFailure"
+    public static let eventSubagentStart = "SubagentStart"
+    public static let eventSubagentStop = "SubagentStop"
+    // G4 additions — landed with the compaction work (Phase 3); matcher
+    // subject is the trigger string ("manual" / "auto"), CC-compatible.
+    public static let eventPreCompact = "PreCompact"
+    public static let eventPostCompact = "PostCompact"
 
     // MARK: Discovery
 
@@ -483,7 +518,7 @@ public enum HookDispatcher {
         let config = loadConfig(hooksDir: dir)
         var merged = PreToolHookResult.allow
         var sawAsk = false
-        for group in config.pre where matcherMatches(group.matcher, toolName: toolName) {
+        for group in config.pre where matcherMatches(group.matcher, toolName: toolName, payload: argumentsSummary) {
             for handler in group.handlers {
                 let result = runPreToolHandler(
                     handler,
@@ -545,7 +580,7 @@ public enum HookDispatcher {
         let cwd = worktreeRoot ?? projectRoot ?? dir.deletingLastPathComponent()
         let config = loadConfig(hooksDir: dir)
         var lastMessage: String?
-        for group in config.post where matcherMatches(group.matcher, toolName: toolName) {
+        for group in config.post where matcherMatches(group.matcher, toolName: toolName, payload: resultSummary) {
             for handler in group.handlers {
                 let decision = runHandler(
                     handler,
@@ -747,6 +782,7 @@ public enum HookDispatcher {
             projectRoot: projectRoot,
             worktreeRoot: worktreeRoot,
             logPhase: "permission_request",
+            payloadForMatch: payload,
             extraEnvelope: [
                 "tool_name": toolName
             ]
@@ -769,10 +805,234 @@ public enum HookDispatcher {
             projectRoot: projectRoot,
             worktreeRoot: worktreeRoot,
             logPhase: "post_tool_use_failure",
+            payloadForMatch: errorSummary,
             extraEnvelope: [
                 "tool_name": toolName,
                 "error": String(errorSummary.prefix(2_000))
             ]
+        )
+    }
+
+    // MARK: - G1 events (CC 2.1.341-compatible; payloads per S16 schema)
+
+    /// PostToolBatch — CC: "after a batch of tool calls resolves". Fires once
+    /// per dispatch batch; the group matcher fires when ANY tool in the batch
+    /// matches. Informational (the batch already resolved), but a deny
+    /// decision is returned to the caller for logging/telemetry. Payload:
+    /// `tool_names`, `tool_use_ids`, `reason` + standard envelope.
+    @discardableResult
+    public static func postToolBatch(
+        toolNames: [String],
+        toolUseIDs: [String] = [],
+        batchSummary: String,
+        projectRoot: URL?,
+        worktreeRoot: URL? = nil,
+        sessionId: String? = nil
+    ) -> HookDecision {
+        guard !toolNames.isEmpty,
+              let dir = hooksDir(projectRoot: projectRoot, worktreeRoot: worktreeRoot) else {
+            return .allow
+        }
+        appendLog(
+            hooksDir: dir,
+            phase: "post_tool_batch",
+            line: "\(eventPostToolBatch) \(toolNames.joined(separator: ","))"
+        )
+        let cwd = lifecycleCWD(projectRoot: projectRoot, worktreeRoot: worktreeRoot, hooksDir: dir)
+        let config = loadConfig(hooksDir: dir)
+        var extra: [String: Any] = [
+            "tool_names": toolNames,
+            "reason": "batch_resolved",
+        ]
+        if !toolUseIDs.isEmpty { extra["tool_use_ids"] = toolUseIDs }
+        if let sessionId { extra["session_id"] = sessionId }
+        for group in config.postToolBatch
+        where toolNames.contains(where: {
+            matcherMatches(group.matcher, toolName: $0, payload: batchSummary)
+        }) {
+            for handler in group.handlers {
+                let decision = runHandler(
+                    handler,
+                    eventName: eventPostToolBatch,
+                    toolName: toolNames[0],
+                    payload: batchSummary,
+                    hooksDir: dir,
+                    cwd: cwd,
+                    extraEnvelope: extra
+                )
+                if !decision.allow {
+                    appendLog(
+                        hooksDir: dir,
+                        phase: "post_tool_batch",
+                        line: "command-deny \(handler.name) \(eventPostToolBatch): \(decision.message ?? "")"
+                    )
+                    return decision
+                }
+            }
+        }
+        return .allow
+    }
+
+    /// SessionEnd — CC: "when a session is ending". Payload: reason (S16).
+    /// Wired from the CLI REPL exit paths; App-lifecycle wiring is a
+    /// documented follow-up (no terminate observer exists in App yet).
+    @discardableResult
+    public static func sessionEnd(
+        reason: String,
+        projectRoot: URL?,
+        worktreeRoot: URL? = nil,
+        sessionId: String? = nil
+    ) -> HookDecision {
+        var extra: [String: Any] = ["reason": String(reason.prefix(2_000))]
+        if let sessionId { extra["session_id"] = sessionId }
+        return runLifecycle(
+            eventName: eventSessionEnd,
+            groups: { $0.sessionEnd },
+            payload: reason,
+            subject: "*",
+            projectRoot: projectRoot,
+            worktreeRoot: worktreeRoot,
+            logPhase: "session_end",
+            extraEnvelope: extra
+        )
+    }
+
+    /// StopFailure — CC: "when the turn ends due to an API error". Fires
+    /// alongside Stop (VC's existing error-path Stop behavior is unchanged);
+    /// payload: error (S16).
+    @discardableResult
+    public static func stopFailure(
+        errorSummary: String,
+        projectRoot: URL?,
+        worktreeRoot: URL? = nil,
+        sessionId: String? = nil
+    ) -> HookDecision {
+        var extra: [String: Any] = ["error": String(errorSummary.prefix(2_000))]
+        if let sessionId { extra["session_id"] = sessionId }
+        return runLifecycle(
+            eventName: eventStopFailure,
+            groups: { $0.stopFailure },
+            payload: errorSummary,
+            subject: "*",
+            projectRoot: projectRoot,
+            worktreeRoot: worktreeRoot,
+            logPhase: "stop_failure",
+            extraEnvelope: extra
+        )
+    }
+
+    /// SubagentStart — CC: "when a subagent (Agent tool call) is started".
+    /// DENY-CAPABLE: the caller (TaskTool) must not spawn on deny — CC's
+    /// `subagent_spawn_denied_by_hook` path. Payload per S16: agent_id,
+    /// agent_type. Matcher subject: agent type.
+    @discardableResult
+    public static func subagentStart(
+        agentId: String,
+        agentType: String,
+        projectRoot: URL?,
+        worktreeRoot: URL? = nil,
+        sessionId: String? = nil
+    ) -> HookDecision {
+        var extra: [String: Any] = [
+            "agent_id": agentId,
+            "agent_type": agentType,
+        ]
+        if let sessionId { extra["session_id"] = sessionId }
+        return runLifecycle(
+            eventName: eventSubagentStart,
+            groups: { $0.subagentStart },
+            payload: "\(agentType): \(agentId)",
+            subject: agentType,
+            projectRoot: projectRoot,
+            worktreeRoot: worktreeRoot,
+            logPhase: "subagent_start",
+            extraEnvelope: extra
+        )
+    }
+
+    /// SubagentStop — CC: "right before a subagent (Agent tool call)
+    /// concludes its response". Payload per S16: agent_id, agent_type,
+    /// agent_transcript_path (empty when the host keeps subagent
+    /// transcripts in-memory).
+    @discardableResult
+    public static func subagentStop(
+        agentId: String,
+        agentType: String,
+        agentTranscriptPath: String? = nil,
+        projectRoot: URL?,
+        worktreeRoot: URL? = nil,
+        sessionId: String? = nil
+    ) -> HookDecision {
+        var extra: [String: Any] = [
+            "agent_id": agentId,
+            "agent_type": agentType,
+            "agent_transcript_path": agentTranscriptPath ?? "",
+        ]
+        if let sessionId { extra["session_id"] = sessionId }
+        return runLifecycle(
+            eventName: eventSubagentStop,
+            groups: { $0.subagentStop },
+            payload: "\(agentType): \(agentId)",
+            subject: agentType,
+            projectRoot: projectRoot,
+            worktreeRoot: worktreeRoot,
+            logPhase: "subagent_stop",
+            extraEnvelope: extra
+        )
+    }
+
+    // MARK: - G4 compaction hooks (CC 2.1.341-compatible)
+
+    /// PreCompact — CC: "before compaction". Matcher subject = trigger
+    /// (`"manual"` / `"auto"`). DENY-CAPABLE: on deny the caller falls back
+    /// to an elision-class path (CC: force-compacts with a verbatim string
+    /// only when the context is still too long).
+    @discardableResult
+    public static func preCompact(
+        trigger: String,
+        projectRoot: URL?,
+        worktreeRoot: URL? = nil,
+        sessionId: String? = nil
+    ) -> HookDecision {
+        var extra: [String: Any] = ["trigger": trigger]
+        if let sessionId { extra["session_id"] = sessionId }
+        return runLifecycle(
+            eventName: eventPreCompact,
+            groups: { $0.preCompact },
+            payload: trigger,
+            subject: trigger,
+            projectRoot: projectRoot,
+            worktreeRoot: worktreeRoot,
+            logPhase: "pre_compact",
+            extraEnvelope: extra
+        )
+    }
+
+    /// PostCompact — CC: "after conversation compaction (receives summary)".
+    /// Fires on successful compaction, including the PreCompact-blocked
+    /// fallback paths (a compaction did happen).
+    @discardableResult
+    public static func postCompact(
+        trigger: String,
+        summary: String,
+        projectRoot: URL?,
+        worktreeRoot: URL? = nil,
+        sessionId: String? = nil
+    ) -> HookDecision {
+        var extra: [String: Any] = [
+            "trigger": trigger,
+            "summary": String(summary.prefix(8_000)),
+        ]
+        if let sessionId { extra["session_id"] = sessionId }
+        return runLifecycle(
+            eventName: eventPostCompact,
+            groups: { $0.postCompact },
+            payload: summary,
+            subject: trigger,
+            projectRoot: projectRoot,
+            worktreeRoot: worktreeRoot,
+            logPhase: "post_compact",
+            extraEnvelope: extra
         )
     }
 
@@ -916,6 +1176,7 @@ public enum HookDispatcher {
         projectRoot: URL?,
         worktreeRoot: URL?,
         logPhase: String,
+        payloadForMatch: String? = nil,
         extraEnvelope: [String: Any] = [:]
     ) -> HookDecision {
         guard let dir = hooksDir(projectRoot: projectRoot, worktreeRoot: worktreeRoot) else {
@@ -929,7 +1190,7 @@ public enum HookDispatcher {
         let cwd = lifecycleCWD(projectRoot: projectRoot, worktreeRoot: worktreeRoot, hooksDir: dir)
         let config = loadConfig(hooksDir: dir)
         let matched = groups(config)
-        for group in matched where matcherMatches(group.matcher, toolName: subject) {
+        for group in matched where matcherMatches(group.matcher, toolName: subject, payload: payloadForMatch) {
             for handler in group.handlers {
                 let decision = runHandler(
                     handler,
@@ -1039,7 +1300,36 @@ public enum HookDispatcher {
                 postToolUseFailure: parseMatcherGroups(
                     hooks["PostToolUseFailure"]
                         ?? hooks["post_tool_use_failure"]
-                        ?? hooks["postToolUseFailure"])
+                        ?? hooks["postToolUseFailure"]),
+                postToolBatch: parseMatcherGroups(
+                    hooks["PostToolBatch"]
+                        ?? hooks["post_tool_batch"]
+                        ?? hooks["postToolBatch"]),
+                sessionEnd: parseMatcherGroups(
+                    hooks["SessionEnd"]
+                        ?? hooks["session_end"]
+                        ?? hooks["sessionEnd"]),
+                stopFailure: parseMatcherGroups(
+                    hooks["StopFailure"]
+                        ?? hooks["stop_failure"]
+                        ?? hooks["stopFailure"]),
+                subagentStart: parseMatcherGroups(
+                    hooks["SubagentStart"]
+                        ?? hooks["subagent_start"]
+                        ?? hooks["subagentStart"]),
+                subagentStop: parseMatcherGroups(
+                    hooks["SubagentStop"]
+                        ?? hooks["subagent_stop"]
+                        ?? hooks["subagentStop"]),
+                // NOTE: bare "pre"/"post" stay Pre/PostToolUse aliases.
+                preCompact: parseMatcherGroups(
+                    hooks["PreCompact"]
+                        ?? hooks["pre_compact"]
+                        ?? hooks["preCompact"]),
+                postCompact: parseMatcherGroups(
+                    hooks["PostCompact"]
+                        ?? hooks["post_compact"]
+                        ?? hooks["postCompact"])
             )
         }
 
@@ -1063,7 +1353,35 @@ public enum HookDispatcher {
             postToolUseFailure: parseMatcherGroups(
                 root["post_tool_use_failure"]
                     ?? root["PostToolUseFailure"]
-                    ?? root["postToolUseFailure"])
+                    ?? root["postToolUseFailure"]),
+            postToolBatch: parseMatcherGroups(
+                root["post_tool_batch"]
+                    ?? root["PostToolBatch"]
+                    ?? root["postToolBatch"]),
+            sessionEnd: parseMatcherGroups(
+                root["session_end"]
+                    ?? root["SessionEnd"]
+                    ?? root["sessionEnd"]),
+            stopFailure: parseMatcherGroups(
+                root["stop_failure"]
+                    ?? root["StopFailure"]
+                    ?? root["stopFailure"]),
+            subagentStart: parseMatcherGroups(
+                root["subagent_start"]
+                    ?? root["SubagentStart"]
+                    ?? root["subagentStart"]),
+            subagentStop: parseMatcherGroups(
+                root["subagent_stop"]
+                    ?? root["SubagentStop"]
+                    ?? root["subagentStop"]),
+            preCompact: parseMatcherGroups(
+                root["pre_compact"]
+                    ?? root["PreCompact"]
+                    ?? root["preCompact"]),
+            postCompact: parseMatcherGroups(
+                root["post_compact"]
+                    ?? root["PostCompact"]
+                    ?? root["postCompact"])
         )
     }
 
@@ -1154,6 +1472,13 @@ public enum HookDispatcher {
         put(eventNotification, config.notification)
         put(eventPermissionRequest, config.permissionRequest)
         put(eventPostToolUseFailure, config.postToolUseFailure)
+        put(eventPostToolBatch, config.postToolBatch)
+        put(eventSessionEnd, config.sessionEnd)
+        put(eventStopFailure, config.stopFailure)
+        put(eventSubagentStart, config.subagentStart)
+        put(eventSubagentStop, config.subagentStop)
+        put(eventPreCompact, config.preCompact)
+        put(eventPostCompact, config.postCompact)
         return ["hooks": hooks]
     }
 
@@ -1204,6 +1529,20 @@ public enum HookDispatcher {
 
     /// Match tool names. Empty / `*` / absent → all. Pipe list → exact. Else regex unanchored.
     static func matcherMatches(_ matcher: String?, toolName: String) -> Bool {
+        matcherMatches(matcher, toolName: toolName, payload: nil)
+    }
+
+    /// Payload-aware overload (G1). CC `Tool(pattern)` rule-syntax matchers
+    /// route to the shared `HookMatcherRule` (Safety/HookMatcher.swift) —
+    /// e.g. `Bash(git *)` filters PreToolUse on the command inside the tool
+    /// arguments. Every legacy matcher style (bare name, `a|b` list, raw
+    /// regex) keeps its exact prior behavior via the fallthrough.
+    static func matcherMatches(_ matcher: String?, toolName: String, payload: String?) -> Bool {
+        if HookMatcherRule.isRuleSyntax(matcher) {
+            return HookMatcherRule.matches(matcher,
+                                           toolName: toolName == "*" ? nil : toolName,
+                                           payload: payload)
+        }
         guard let raw = matcher?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,
               raw != "*"

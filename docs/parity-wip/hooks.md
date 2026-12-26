@@ -24,6 +24,16 @@ forces ≤3 more model steps; PreToolUse may deny / ask / allow and rewrite
 | `HookDispatcher.eventUserPromptSubmit` | `"UserPromptSubmit"` | |
 | `HookDispatcher.eventPostToolUse` | `"PostToolUse"` | |
 | `HookDispatcher.eventNotification` | `"Notification"` | |
+| `HookDispatcher.eventPostToolBatch` | `"PostToolBatch"` | G1: after a tool batch resolves |
+| `HookDispatcher.eventSessionEnd` | `"SessionEnd"` | G1: session ending (CLI wired; App follow-up) |
+| `HookDispatcher.eventStopFailure` | `"StopFailure"` | G1: turn ends on API error |
+| `HookDispatcher.eventSubagentStart` | `"SubagentStart"` | G1: subagent spawned (deny-capable) |
+| `HookDispatcher.eventSubagentStop` | `"SubagentStop"` | G1: subagent concluded |
+| `HookDispatcher.eventPreCompact` | `"PreCompact"` | G4: before compaction; matcher = trigger ("manual"/"auto"); deny-capable |
+| `HookDispatcher.eventPostCompact` | `"PostCompact"` | G4: after compaction; receives summary |
+
+PreCompact/PostCompact landed with G4 (Phase 3, 2026-12-11) — see §3c and
+`parity-wip/compact.md` §7 for the compaction-path contract.
 
 `config.json` / `hooks.json` may declare `PermissionRequest` and
 `PostToolUseFailure` (nested or snake_case). Parse is fail-open; declaring
@@ -131,6 +141,50 @@ _ = HookDispatcher.postToolUseFailure(
     worktreeRoot: context.worktreeRoot
 )
 ```
+
+---
+
+## 3b. G1 events (landed 2026-12-11 — campaign HANDOFF/claude-parity-2026-12-11)
+
+CC 2.1.341-compatible additions. Payload field names follow the CC binary-docs
+schema (research S16: `~/orca/projects/Chat/research/claude-code/notes/live-session-qa.md`).
+Stdin envelope keeps the existing fields (`hook_event_name`, `tool_name`, `phase`,
+`payload`, `cwd`, …) and adds `session_id` when the fire site has a conversation.
+
+| Fire method | Semantics | Extra envelope fields |
+|---|---|---|
+| `postToolBatch(toolNames:toolUseIDs:batchSummary:projectRoot:worktreeRoot:sessionId:)` | Once per dispatch batch (AgentLoop, after the dispatch loop; partial cancelled batches skipped). Group matcher fires when ANY batch tool matches. Informational; deny returned for telemetry. | `tool_names`, `tool_use_ids`, `reason: "batch_resolved"` |
+| `sessionEnd(reason:…)` | CLI REPL exit only today (`eof` / `user_exit`). App-lifecycle wiring is a documented follow-up (no terminate observer exists yet). | `reason` |
+| `stopFailure(errorSummary:…)` | AgentLoop API-error exit path; fires ALONGSIDE Stop (existing behavior unchanged). Harness halts (rapid-refill) keep Stop only. | `error` |
+| `subagentStart(agentId:agentType:…)` | TaskTool, BEFORE job registration — DENY-CAPABLE: deny returns an error ToolResult and no job is created (CC `subagent_spawn_denied_by_hook` posture). Matcher subject: agent type. | `agent_id`, `agent_type` |
+| `subagentStop(agentId:agentType:agentTranscriptPath:…)` | TaskTool `runAndComplete` — every completion mode converges (completed/failed/cancelled/stalled). Transcript path empty (VC keeps subagent transcripts in the session store). | `agent_id`, `agent_type`, `agent_transcript_path` |
+
+### 3c. PreCompact / PostCompact (landed with G4, 2026-12-11)
+
+| Fire method | Semantics | Extra envelope fields |
+|---|---|---|
+| `preCompact(trigger:projectRoot:worktreeRoot:sessionId:)` | Before any compaction (proactive/reactive/manual). Matcher subject = trigger `"manual"`/`"auto"`. **DENY-CAPABLE**: reactive deny → MicroCompactor fallback → forced FullReplace with CC's verbatim string only when still over budget; proactive deny → elision-only; manual deny → no rewrite. | `trigger` |
+| `postCompact(trigger:summary:projectRoot:worktreeRoot:sessionId:)` | After every successful compaction incl. fallbacks. Receives the summary (S16). | `trigger`, `summary` (≤8KB) |
+
+Config aliases: `PreCompact`/`pre_compact`/`preCompact`,
+`PostCompact`/`post_compact`/`postCompact`. Bare `pre`/`post` remain
+Pre/PostToolUse aliases. Contract details: `parity-wip/compact.md` §7.
+
+### Shared matcher (Safety/HookMatcher.swift)
+
+CC `Tool(pattern)` rule-syntax matchers (`Bash(git *)`, `run_shell(git status:*)`)
+now work on hook groups: `HookMatcherRule.parse` handles bare names, `|`/`,` lists
+(paren-protected), and `Tool(pattern)`; pattern matching delegates to
+`PermissionRuleMatch.commandMatches` (one wildcard/prefix implementation shared
+with G3 authorization rules — CC shares its matcher the same way). Pattern
+subject extraction: `command` / `file_path` / `path` fields from JSON payloads,
+else raw payload text. Fail-closed: a pattern rule with no payload never
+matches. Detection: balanced parentheses ⇒ rule syntax; every legacy matcher
+style (bare, list, raw regex) keeps its exact prior behavior.
+
+Tests: `Tests/AgentCoreTests/HookDispatcherG1Tests.swift` (14) +
+`AgentLoopG1FirePointTests.swift` (2, loop-level). Evidence:
+`docs/orchestration/2026-12-11-g1-hooks.md`.
 
 ---
 

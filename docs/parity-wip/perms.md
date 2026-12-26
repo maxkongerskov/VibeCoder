@@ -87,3 +87,76 @@ No grant-suggestion hook existed in `ToolAuthorization`; this is that hook.
 
 `Tests/AgentCoreTests/ParityPermissionRulesTests.swift` — prefix match/non-match,
 glob host, suggestions for `git status -sb`.
+
+---
+
+## G3-T1 — precedence, path rules, recently-blocked (landed 2026-12-11)
+
+Campaign `HANDOFF/claude-parity-2026-12-11/`, spec `specs/G3-rules.md`.
+Evidence: `docs/orchestration/2026-12-11-g3t1-g5.md`.
+
+### Precedence (the ACTUAL enforced order in `ToolAuthorization.evaluate`)
+
+Documented from code, not proposals — this is the tested reality:
+
+1. **PreTool hook denials** (`context.preToolHookDenials`, first match wins).
+2. **Single scan of ALL rules** — any `deny` match returns deny immediately
+   (deny beats ask even when ask is listed first); otherwise ask/allow flags.
+3. **Schedule confirm-card family** (cron create/update/delete: ask; plan: deny).
+4. **Dangerous-shell check** (`SafeBash.isDangerous` — plan: hard deny;
+   approver/build: ask; else deny). **Remembered grants can NEVER bypass it.**
+5. **Remembered grants** (`.never` → deny; `.allow` → still passes through
+   plan-mode/confinement/SafeMode re-checks).
+6. **Allow rules** — only when `allowRulesCover`: every shell segment must be
+   covered (`git status && rm` cannot ride a prefix).
+7. **Built-in read-only auto-approve** / SafeBash read-only shell / plan-mode
+   task gate.
+8. **Execution-mode policy** (plan/build/edit/yolo).
+9. **Path confinement + SafeMode** — applied to EVERY allow return
+   (`applyPlanAndSafeMode`), even in yolo with SafeMode off.
+
+In short: **deny > ask > dangerous-shell > remembered grants > allow rules >
+RO auto > mode policy**, with confinement/SafeMode as an always-on post-gate.
+Full/yolo never skips deny rules, dangerous checks, or confinement. Parse
+posture: malformed rule entries are skipped per-rule (fail-open on the junk
+entry, valid siblings still evaluate) — never a panic, never a silent
+whole-file rejection.
+
+### File-tool path rules (G3-T1 delta — CC `Edit(/**)` parity)
+
+`AuthorizationRule.matches(tool:arguments:)` now extracts `file_path` /
+`path` / `project_path` and matches `ruleContent` as a path glob through
+`PermissionRuleMatch.commandMatches` (same wildcard/`:*`/prefix semantics as
+shell rules) when no `command` argument is present. The `evaluate` deny/ask/
+allow scan and the non-shell `allowRulesCover` branch route through the
+arguments surface, so CC-syntax rules from `.claude/settings.json` work:
+`Edit(/**)`, `Edit(src/**)`, `Edit(ONBOARDING.md)`. Shell/network matching is
+byte-identical (path branch requires `command == nil`). Conformance corpus:
+`RulesRemindersG3G5Tests.testS4ConformanceCorpus` (15 rows from QA-log S4).
+
+### Recently-blocked log (`Safety/BlockedActionLog.swift`)
+
+CC's /permissions "Recently blocked" surface, AgentCore-only per the adopted
+campaign default (no Settings UI this phase). Append-only JSONL at
+`~/Library/Application Support/VibeCoder/blocked/recently-blocked.jsonl`
+(`AppSupport.directory("blocked")`; `directoryOverride` test seam; never
+throws; lock-guarded like HookDispatcher.appendLog). Entries:
+`{timestamp, tool, subject, outcome, reason, project}` — outcome `denied`
+(rule/mode/hook/dangerous/confinement) or `ask_denied` (user rejected the
+prompt). Recorded at all five choke points: `ToolRegistry.checkPermission`
+(deny + both gate-denial paths) and the AgentLoop MCP switch (deny +
+gate-denial). `recentEntries(limit:)` for future UI.
+
+### Shared matcher
+
+Hook matchers and authorization rules share ONE primitive set:
+`Safety/HookMatcher.swift` (G1) delegates pattern semantics to
+`PermissionRuleMatch.commandMatches` — the same function authorization rules
+use. No second grammar implementation exists (CC shares its matcher the same
+way).
+
+### Deferred
+
+Auto-mode NL layer (G3 Tier 2): soft-allow/soft-deny/hard-deny sentence rules
++ Environment document — requires an eval harness for judge quality before
+ship. Not implemented; see spec §6 for the CC truth table when it is.
