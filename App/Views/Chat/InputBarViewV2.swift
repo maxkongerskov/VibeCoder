@@ -721,7 +721,12 @@ struct InputBarViewV2: View {
         .padding(.vertical, topPad)
         // BuildCode resting thickness + full card width before chrome.
         .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .topLeading)
-        .glassPane(level: .pane)
+        // Flat elevated card (user feedback 2026-12-26: no glass fade) —
+        // one fill + one border sharing the same continuous-corner shape.
+        .background(
+            RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
+                .fill(Theme.Palette.surface)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
                 .strokeBorder(
@@ -733,6 +738,7 @@ struct InputBarViewV2: View {
                     lineWidth: isDropTarget ? 1.25 : 1
                 )
         )
+        .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 3)
         // Hard width + center — same helper as transcript so resize tracks.
         // maxCardWidth must be live contentWidth from MentionAwareComposer/ChatView.
         .chatFluidColumn(width: maxCardWidth)

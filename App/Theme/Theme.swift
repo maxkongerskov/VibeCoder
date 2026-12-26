@@ -468,11 +468,8 @@ enum Theme {
             case popup
         }
 
-        /// Fill opacity over the canvas. Dark panes sit closer to `surface`
-        /// (#272727); light panes are near-white.
-        static let fillOpacity: CGFloat = 0.86
-        /// Inset top-rim highlight strength (white, top 1px).
-        static let rimHighlight: CGFloat = 0.10
+        /// Flat elevated surface — no translucency, no rim gradient
+        /// (user feedback 2026-12-26: the fade read as a bug; keep it flat).
         /// Hairline border opacity over `Palette.divider`.
         static let borderOpacity: CGFloat = 0.6
     }
@@ -505,11 +502,15 @@ enum Theme {
 // MARK: - Glass surface modifiers (Unsloth restyle)
 
 extension View {
-    /// Unsloth-style glass surface: translucent fill, inset top-rim
-    /// highlight, hairline border, soft layered shadow per level.
+    /// Unsloth-style flat elevated surface: opaque fill, hairline border,
+    /// soft shadow per level. Pass `cornerRadius` when the caller draws
+    /// its own matching border (e.g. the composer) so shapes agree.
     @ViewBuilder
-    func glassPane(level: Theme.Glass.Level = .card) -> some View {
-        modifier(GlassPaneModifier(level: level))
+    func glassPane(
+        level: Theme.Glass.Level = .card,
+        cornerRadius: CGFloat = Theme.Radius.card
+    ) -> some View {
+        modifier(GlassPaneModifier(level: level, cornerRadius: cornerRadius))
     }
 
     /// Convenience alias — cards inside chat content.
@@ -520,43 +521,33 @@ extension View {
 
 /// Glass surface implementation. Fill + rim + border + shadow are layered
 /// in one background so content stays fully interactive.
+/// Flat elevated surface (Unsloth): opaque fill, hairline border, soft
+/// shadow per level. The fill and border share one continuous-corner
+/// RoundedRectangle so the shape is one piece — no square corners poking
+/// past the rounded stroke, no gradient fades.
 struct GlassPaneModifier: ViewModifier {
     let level: Theme.Glass.Level
+    var cornerRadius: CGFloat
+
+    init(level: Theme.Glass.Level, cornerRadius: CGFloat = Theme.Radius.card) {
+        self.level = level
+        self.cornerRadius = cornerRadius
+    }
 
     func body(content: Content) -> some View {
         content
             .background(
-                ZStack {
-                    // Base fill — surface tint over a translucent canvas.
-                    Theme.Palette.surface
-                        .opacity(Theme.Glass.fillOpacity)
-                    // Inset top-rim highlight (1px, white gradient).
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(Theme.Glass.rimHighlight),
-                            .clear,
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Theme.Palette.surface)
             )
             .overlay(
-                // Hairline border.
-                RoundedRectangle(cornerRadius: radius)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         Theme.Palette.divider.opacity(Theme.Glass.borderOpacity),
                         lineWidth: 1
                     )
             )
             .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
-    }
-
-    private var radius: CGFloat {
-        switch level {
-        case .card: Theme.Radius.card
-        case .pane, .popup: Theme.Radius.card
-        }
     }
 
     private var shadowColor: Color {
