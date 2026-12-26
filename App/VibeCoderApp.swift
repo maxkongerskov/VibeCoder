@@ -12,6 +12,13 @@ import AgentCore
 struct VibeCoderApp: App {
     @StateObject private var app = AppViewModel()
 
+    /// Register bundled fonts (Inter + JetBrains Mono) before any view
+    /// renders — the 2026-12 Unsloth restyle depends on them, with a
+    /// clean SF fallback when registration fails.
+    init() {
+        Font.registerAppFonts()
+    }
+
     /// Brief splash while settings load, then RootView.
     @State private var launchPhase: LaunchPhase = .loading
 

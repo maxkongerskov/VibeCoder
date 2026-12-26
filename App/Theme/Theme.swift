@@ -3,8 +3,9 @@
 //  AgentOS — NEW DAY
 //
 //  Single source of truth for visual tokens.
-//  Dark palette sampled from ZCode (sidebar lift, soft gray text,
-//  orange Full-access accent). Light mode stays a calm warm paper.
+//  Palette + typography adopt the Unsloth Studio design language
+//  (2026-12 restyle): green #17b88b primary accent, #181818 dark /
+//  #fefefd light backgrounds, Inter + JetBrains Mono type.
 //
 
 import SwiftUI
@@ -21,94 +22,99 @@ enum Theme {
 
     enum Palette {
 
-        // ── Surfaces ────────────────────────────────────────────────
+        // ── Surfaces (Unsloth Studio palette, 2026-12 restyle) ─────
+        // Dark: bg #181818 · card/sidebar #272727 · secondary #303030 · border #3a3a3a
+        // Light: bg #fefefd · card/sidebar #ffffff · secondary #f2f2f2 · border #ececec
 
-        /// Main chat / code pane background.
-        /// Dark: #161616 · Light: #F7F7F5
-        static let canvas = Color(dynamicLight: NSColor(white: 0.97, alpha: 1),
-                                  dynamicDark:  NSColor(white: 0x16 / 255.0, alpha: 1))
+        /// Main chat / code pane background. Dark: #181818 · Light: #FEFEFD
+        static let canvas = Color(dynamicLight: NSColor(red: 0xFE / 255.0, green: 0xFE / 255.0, blue: 0xFD / 255.0, alpha: 1),
+                                  dynamicDark:  NSColor(white: 0x18 / 255.0, alpha: 1))
 
-        /// Generic card / panel / elevated chrome.
-        /// Dark: #222222 · Light: system control.
-        static let surface = Color(dynamicLight: NSColor.controlBackgroundColor,
-                                   dynamicDark:  NSColor(white: 0x22 / 255.0, alpha: 1))
+        /// Generic card / panel / elevated chrome. Dark: #272727 · Light: #FFFFFF
+        static let surface = Color(dynamicLight: NSColor(white: 1.0, alpha: 1),
+                                   dynamicDark:  NSColor(white: 0x27 / 255.0, alpha: 1))
 
         /// Input composer card + sidebar — same plane so chrome feels unified.
-        /// Dark: #2B2B2B · Light: #F0EFEC
-        static let subtle = Color(dynamicLight: NSColor(white: 0.94, alpha: 1),
-                                  dynamicDark:  NSColor(white: 0x2B / 255.0, alpha: 1))
+        /// Dark: #272727 · Light: #F2F2F2
+        static let subtle = Color(dynamicLight: NSColor(white: 0xF2 / 255.0, alpha: 1),
+                                  dynamicDark:  NSColor(white: 0x27 / 255.0, alpha: 1))
 
-        /// Elevated secondary chrome (legacy token; prefer `subtle` for sidebar/input).
-        /// Dark: #353535 · Light: #F0EFEC
-        static let muted = Color(dynamicLight: NSColor(white: 0.94, alpha: 1),
-                                 dynamicDark:  NSColor(white: 0x35 / 255.0, alpha: 1))
+        /// Elevated secondary chrome. Dark: #303030 · Light: #F2F2F2
+        static let muted = Color(dynamicLight: NSColor(white: 0xF2 / 255.0, alpha: 1),
+                                 dynamicDark:  NSColor(white: 0x30 / 255.0, alpha: 1))
 
         /// Hover/pressed state tint.
         static let hover = Color(dynamicLight: NSColor(white: 0, alpha: 0.05),
                                  dynamicDark:  NSColor(white: 1, alpha: 0.06))
 
-        /// User message bubble — soft neutral pill.
-        static let bubbleUser = Color(dynamicLight: NSColor(white: 0, alpha: 0.06),
-                                      dynamicDark:  NSColor(white: 1, alpha: 0.06))
+        /// Flat user message row tint (restyle kept the token for hover states).
+        static let bubbleUser = Color(dynamicLight: NSColor(white: 0, alpha: 0.05),
+                                      dynamicDark:  NSColor(white: 1, alpha: 0.05))
 
         // ── Foreground (text + icons) ──────────────────────────────
-        // Fixed soft grays in dark mode (not pure label white).
+        // Dark: #FCFCFC body · #B0B0B0 muted. Light: #0F1114 body.
 
-        /// Body / title text. Dark: #D2D2D2
-        static let primary = Color(dynamicLight: NSColor(white: 0.12, alpha: 1),
-                                   dynamicDark:  NSColor(white: 0xD2 / 255.0, alpha: 1))
+        /// Body / title text. Dark: #FCFCFC · Light: #0F1114
+        static let primary = Color(dynamicLight: NSColor(white: 0x0F / 255.0, alpha: 1),
+                                   dynamicDark:  NSColor(white: 0xFC / 255.0, alpha: 1))
 
-        /// Secondary labels. Dark: ~#9A9A9A
-        static let secondary = Color(dynamicLight: NSColor(white: 0.35, alpha: 1),
-                                     dynamicDark:  NSColor(white: 0x9A / 255.0, alpha: 1))
+        /// Secondary labels. Dark: #C6C6C6 · Light: #4B4B4B
+        static let secondary = Color(dynamicLight: NSColor(white: 0x4B / 255.0, alpha: 1),
+                                     dynamicDark:  NSColor(white: 0xC6 / 255.0, alpha: 1))
 
-        /// Tertiary / timestamps. Dark: #797979
-        static let tertiary = Color(dynamicLight: NSColor(white: 0.50, alpha: 1),
-                                    dynamicDark:  NSColor(white: 0x79 / 255.0, alpha: 1))
+        /// Tertiary / timestamps. Dark: #9A9A9A · Light: #737373
+        static let tertiary = Color(dynamicLight: NSColor(white: 0x73 / 255.0, alpha: 1),
+                                    dynamicDark:  NSColor(white: 0x9A / 255.0, alpha: 1))
 
-        /// Placeholder text.
-        static let mutedFg = Color(dynamicLight: NSColor(white: 0.55, alpha: 1),
-                                   dynamicDark:  NSColor(white: 0x6E / 255.0, alpha: 1))
+        /// Placeholder text. Dark: #B0B0B0 · Light: oklch(55%) ≈ #8B8B8B
+        static let mutedFg = Color(dynamicLight: NSColor(white: 0x8B / 255.0, alpha: 1),
+                                   dynamicDark:  NSColor(white: 0xB0 / 255.0, alpha: 1))
 
-        // ── Divider ─────────────────────────────────────────────────
+        // ── Divider / border ────────────────────────────────────────
+        // Unsloth border tokens: dark #3a3a3a · light #ececec
 
-        static let divider = Color(dynamicLight: NSColor(white: 0.0, alpha: 0.08),
-                                   dynamicDark:  NSColor(white: 1.0, alpha: 0.08))
+        static let divider = Color(dynamicLight: NSColor(white: 0xEC / 255.0, alpha: 1),
+                                   dynamicDark:  NSColor(white: 0x3A / 255.0, alpha: 1))
 
-        // ── Accent (ZCode orange ≈ #E48B46) ────────────────────────
+        // ── Accent (Unsloth green #17B88B) ─────────────────────────
 
         static let accent = Color(
-            dynamicLight: NSColor(red: 0.89, green: 0.48, blue: 0.22, alpha: 1),
-            dynamicDark:  NSColor(red: 0.894, green: 0.545, blue: 0.275, alpha: 1) // #E48B46
+            dynamicLight: NSColor(red: 0x17 / 255.0, green: 0xB8 / 255.0, blue: 0x8B / 255.0, alpha: 1),
+            dynamicDark:  NSColor(red: 0x17 / 255.0, green: 0xB8 / 255.0, blue: 0x8B / 255.0, alpha: 1)
         )
         static let accentHover = Color(
-            dynamicLight: NSColor(red: 0.82, green: 0.42, blue: 0.18, alpha: 1),
-            dynamicDark:  NSColor(red: 0.96, green: 0.58, blue: 0.28, alpha: 1) // ~#F59447 peak
+            dynamicLight: NSColor(red: 0x13 / 255.0, green: 0xA3 / 255.0, blue: 0x7A / 255.0, alpha: 1),
+            dynamicDark:  NSColor(red: 0x2F / 255.0, green: 0xCD / 255.0, blue: 0xA2 / 255.0, alpha: 1)
         )
         static let accentSubtle = Color(
-            dynamicLight: NSColor(red: 0.89, green: 0.48, blue: 0.22, alpha: 0.12),
-            dynamicDark:  NSColor(red: 0.894, green: 0.545, blue: 0.275, alpha: 0.14)
+            dynamicLight: NSColor(red: 0x17 / 255.0, green: 0xB8 / 255.0, blue: 0x8B / 255.0, alpha: 0.10),
+            dynamicDark:  NSColor(red: 0x17 / 255.0, green: 0xB8 / 255.0, blue: 0x8B / 255.0, alpha: 0.14)
         )
 
-        // ── Semantic chromatic tokens ───────────────────────────────
+        // ── Semantic chromatic tokens (Unsloth set) ────────────────
 
-        static let success = Color(red: 0.42, green: 0.68, blue: 0.49) // calmer green
-        static let warning = Color(red: 0.82, green: 0.70, blue: 0.42)
-        static let error   = Color(red: 0.79, green: 0.48, blue: 0.48)
-        static let info    = Color(red: 0.48, green: 0.62, blue: 0.75)
+        static let success = Color(red: 0x11 / 255.0, green: 0xB6 / 255.0, blue: 0x86 / 255.0) // #11B686
+        static let warning = Color(dynamicLight: NSColor(red: 0xEA / 255.0, green: 0xB3 / 255.0, blue: 0x08 / 255.0, alpha: 1),
+                                   dynamicDark:  NSColor(red: 0xFB / 255.0, green: 0xBF / 255.0, blue: 0x24 / 255.0, alpha: 1))
+        static let error   = Color(red: 0xEF / 255.0, green: 0x44 / 255.0, blue: 0x44 / 255.0) // #EF4444
+        static let info    = Color(red: 0x60 / 255.0, green: 0xA5 / 255.0, blue: 0xFA / 255.0) // #60A5FA
 
-        // ── Diff (Code mode — match docs/code-ux mockup) ────────────
-        // Mock: --green #6bcb8d · --red #e07a7a · dim fills ~12% alpha
+        /// Permission-mode chips (Unsloth: full-access #EB6702, bypass #C99D00).
+        static let fullAccess = Color(red: 0xEB / 255.0, green: 0x67 / 255.0, blue: 0x02 / 255.0)
+        static let bypass     = Color(red: 0xC9 / 255.0, green: 0x9D / 255.0, blue: 0x00 / 255.0)
 
-        /// Added lines / "+" gutter (mockup green).
+        // ── Diff ────────────────────────────────────────────────────
+        // Keep the doc-mockup greens/reds; they sit well on the new neutrals.
+
+        /// Added lines / "+" gutter.
         static let diffAdd = Color(red: 0.420, green: 0.796, blue: 0.553) // #6BCB8D
-        /// Removed lines / "−" gutter (mockup red).
+        /// Removed lines / "−" gutter.
         static let diffRemove = Color(red: 0.878, green: 0.478, blue: 0.478) // #E07A7A
         /// Soft row fill behind additions.
         static let diffAddBg = Color(red: 0.420, green: 0.796, blue: 0.553).opacity(0.14)
         /// Soft row fill behind deletions.
         static let diffRemoveBg = Color(red: 0.878, green: 0.478, blue: 0.478).opacity(0.14)
-        /// Added line body text (slightly softer than gutter).
+        /// Added line body text.
         static let diffAddText = Color(red: 0.722, green: 0.902, blue: 0.784) // #B8E6C8
         /// Removed line body text.
         static let diffRemoveText = Color(red: 0.910, green: 0.690, blue: 0.690) // #E8B0B0
@@ -118,11 +124,8 @@ enum Theme {
 
         // ── Send button accent ─────────────────────────────────────
 
-        /// Matches ZCode Full-access / send orange.
-        static let sendAccent = Color(
-            dynamicLight: NSColor(red: 0.89, green: 0.48, blue: 0.22, alpha: 1),
-            dynamicDark:  NSColor(red: 0.894, green: 0.545, blue: 0.275, alpha: 1)
-        )
+        /// Send rides the primary green (Unsloth composer).
+        static let sendAccent: Color = accent
 
         // ── Reasoning + activity ────────────────────────────────────
 
@@ -133,10 +136,10 @@ enum Theme {
         static let activityStatus = secondary
         static let activityDivider = tertiary
 
-        /// Subagent type label in transcript (Z Code–style blue, not orange).
+        /// Subagent type label in transcript.
         static let subagentType = Color(
             dynamicLight: NSColor(red: 0.20, green: 0.48, blue: 0.85, alpha: 1),
-            dynamicDark:  NSColor(red: 0.45, green: 0.68, blue: 0.95, alpha: 1) // ~#73ADF2
+            dynamicDark:  NSColor(red: 0.45, green: 0.68, blue: 0.95, alpha: 1)
         )
     }
 
@@ -347,24 +350,25 @@ enum Theme {
     // MARK: - Corner radii (UI_DESIGN.md §2.4)
 
     enum Radius {
-        static let button: CGFloat = 6
-        static let card: CGFloat = 8
-        static let codeBlock: CGFloat = 6
+        // Unsloth scale: sm 8 · md 12 · lg 16 · xl 20
+        static let button: CGFloat = 8
+        static let card: CGFloat = 12
+        static let codeBlock: CGFloat = 12
         static let chip: CGFloat = 999    // pill
-        static let sheet: CGFloat = 12
-        static let bubble: CGFloat = 12
-        static let modal: CGFloat = 12
-        /// Composer / floating input card (ZCode).
-        static let inputCard: CGFloat = ChatLayout.inputCornerRadius
+        static let sheet: CGFloat = 16
+        static let bubble: CGFloat = 16
+        static let modal: CGFloat = 16
+        /// Composer / floating input card.
+        static let inputCard: CGFloat = 16
     }
 
     // MARK: - Typography
     //
-    // One product voice (ZCode / Claude-adjacent):
-    //   • SF Pro  — all UI + chat/code prose + markdown headings
-    //   • SF Mono — code, diffs, paths, tool data only
-    // Never use .serif in the app chrome or transcript (no New York flips).
+    // Unsloth Studio voice (2026-12 restyle):
+    //   • Inter — all UI + chat prose + markdown headings
+    //   • JetBrains Mono — code, diffs, paths, tool data only
     // Hierarchy is size + weight, not a second typeface family.
+    // Falls back to SF Pro / SF Mono when fonts fail to register.
 
     enum Typography {
         // ── Scale (pt) ──────────────────────────────────────────────
@@ -376,29 +380,54 @@ enum Theme {
         static let sizeMono: CGFloat = 13
         static let sizeMonoSmall: CGFloat = 12
 
-        // ── SF Pro ──────────────────────────────────────────────────
-        static let display      = Font.system(size: sizeDisplay, weight: .semibold, design: .default)
-        static let title        = Font.system(size: sizeTitle, weight: .semibold, design: .default)
-        static let body         = Font.system(size: sizeBody, weight: .regular,  design: .default)
-        static let bodyEmphasis = Font.system(size: sizeBody, weight: .semibold, design: .default)
-        static let bodyMedium   = Font.system(size: sizeBody, weight: .medium,   design: .default)
-        /// Sidebar rows, chips, dense chrome.
-        static let ui           = Font.system(size: sizeUI, weight: .regular, design: .default)
-        static let uiMedium     = Font.system(size: sizeUI, weight: .medium,  design: .default)
-        static let uiSemibold   = Font.system(size: sizeUI, weight: .semibold, design: .default)
-        static let caption      = Font.system(size: sizeCaption, weight: .regular, design: .default)
-        static let captionEmph  = Font.system(size: sizeCaption, weight: .medium,  design: .default)
-        static let captionSemi  = Font.system(size: sizeCaption, weight: .semibold, design: .default)
+        // ── Inter / JetBrains Mono (Unsloth restyle) ────────────────
+        // Variable fonts registered at launch (`Font.registerAppFonts`).
+        // Every factory falls back to SF Pro / SF Mono when registration
+        // failed (e.g. font files stripped from a debug build).
 
-        // ── SF Mono (code-like only) ────────────────────────────────
-        static let monoBody     = Font.system(size: sizeMono, weight: .regular, design: .monospaced)
-        static let monoSmall    = Font.system(size: sizeMonoSmall, weight: .regular, design: .monospaced)
-        static let monoMedium   = Font.system(size: sizeMonoSmall, weight: .medium, design: .monospaced)
+        /// True when the bundled Inter variable font registered OK.
+        static var interAvailable: Bool { Font.interAvailable }
+        /// True when the bundled JetBrains Mono variable font registered OK.
+        static var jbmAvailable: Bool { Font.jbmAvailable }
+
+        private static func inter(_ size: CGFloat, _ weight: Font.Weight) -> Font {
+            guard interAvailable else {
+                return .system(size: size, weight: weight, design: .default)
+            }
+            return .custom("Inter Variable", size: size)
+                .weight(weight)
+        }
+
+        private static func jbm(_ size: CGFloat, _ weight: Font.Weight) -> Font {
+            guard jbmAvailable else {
+                return .system(size: size, weight: weight, design: .monospaced)
+            }
+            return .custom("JetBrains Mono", size: size)
+                .weight(weight)
+        }
+
+        static let display      = inter(sizeDisplay, .semibold)
+        static let title        = inter(sizeTitle, .semibold)
+        static let body         = inter(sizeBody, .regular)
+        static let bodyEmphasis = inter(sizeBody, .semibold)
+        static let bodyMedium   = inter(sizeBody, .medium)
+        /// Sidebar rows, chips, dense chrome.
+        static let ui           = inter(sizeUI, .regular)
+        static let uiMedium     = inter(sizeUI, .medium)
+        static let uiSemibold   = inter(sizeUI, .semibold)
+        static let caption      = inter(sizeCaption, .regular)
+        static let captionEmph  = inter(sizeCaption, .medium)
+        static let captionSemi  = inter(sizeCaption, .semibold)
+
+        // ── JetBrains Mono (code-like only) ─────────────────────────
+        static let monoBody     = jbm(sizeMono, .regular)
+        static let monoSmall    = jbm(sizeMonoSmall, .regular)
+        static let monoMedium   = jbm(sizeMonoSmall, .medium)
 
         /// Marketing/welcome screen extra-large title.
-        static let heroDisplay  = Font.system(size: 48, weight: .semibold, design: .default)
+        static let heroDisplay  = inter(48, .semibold)
 
-        /// Markdown heading sizes stay in SF Pro — modest steps, same family as body.
+        /// Markdown heading sizes — modest steps, same family as body.
         static func markdownHeading(level: Int, base: CGFloat = sizeBody) -> Font {
             let size: CGFloat
             let weight: Font.Weight
@@ -410,16 +439,42 @@ enum Theme {
             case 5: size = base;     weight = .medium
             default: size = base;    weight = .medium
             }
-            return .system(size: size, weight: weight, design: .default)
+            return inter(size, weight)
         }
 
         static func body(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-            .system(size: size, weight: weight, design: .default)
+            inter(size, weight)
         }
 
         static func mono(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-            .system(size: size, weight: weight, design: .monospaced)
+            jbm(size, weight)
         }
+    }
+
+    // MARK: - Glass surfaces (Unsloth restyle)
+    //
+    // Unsloth's signature look: translucent panes with a soft blur, an
+    // inset top-rim highlight, a hairline border, and layered shadows.
+    // Tokens below mirror the extracted `--glass-*` / shadow CSS.
+
+    enum Glass {
+        /// Shadow per elevation level (Unsloth extracted values).
+        enum Level {
+            /// Inline cards inside content (tool calls, artifacts).
+            case card
+            /// Docked chrome (composer, sidebar header rows).
+            case pane
+            /// Floating chrome (popovers, palettes, dropdowns).
+            case popup
+        }
+
+        /// Fill opacity over the canvas. Dark panes sit closer to `surface`
+        /// (#272727); light panes are near-white.
+        static let fillOpacity: CGFloat = 0.86
+        /// Inset top-rim highlight strength (white, top 1px).
+        static let rimHighlight: CGFloat = 0.10
+        /// Hairline border opacity over `Palette.divider`.
+        static let borderOpacity: CGFloat = 0.6
     }
 
     // MARK: - Motion (UI_DESIGN.md §2.5)
@@ -444,6 +499,92 @@ enum Theme {
         }
         /// Per-token stream — 80 ms easeOut.
         static var stream: Animation { motion(.easeOut(duration: 0.08)) }
+    }
+}
+
+// MARK: - Glass surface modifiers (Unsloth restyle)
+
+extension View {
+    /// Unsloth-style glass surface: translucent fill, inset top-rim
+    /// highlight, hairline border, soft layered shadow per level.
+    @ViewBuilder
+    func glassPane(level: Theme.Glass.Level = .card) -> some View {
+        modifier(GlassPaneModifier(level: level))
+    }
+
+    /// Convenience alias — cards inside chat content.
+    func glassCard() -> some View {
+        glassPane(level: .card)
+    }
+}
+
+/// Glass surface implementation. Fill + rim + border + shadow are layered
+/// in one background so content stays fully interactive.
+struct GlassPaneModifier: ViewModifier {
+    let level: Theme.Glass.Level
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                ZStack {
+                    // Base fill — surface tint over a translucent canvas.
+                    Theme.Palette.surface
+                        .opacity(Theme.Glass.fillOpacity)
+                    // Inset top-rim highlight (1px, white gradient).
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(Theme.Glass.rimHighlight),
+                            .clear,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            )
+            .overlay(
+                // Hairline border.
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(
+                        Theme.Palette.divider.opacity(Theme.Glass.borderOpacity),
+                        lineWidth: 1
+                    )
+            )
+            .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
+    }
+
+    private var radius: CGFloat {
+        switch level {
+        case .card: Theme.Radius.card
+        case .pane, .popup: Theme.Radius.card
+        }
+    }
+
+    private var shadowColor: Color {
+        Color.black.opacity(shadowOpacity)
+    }
+
+    private var shadowOpacity: Double {
+        switch level {
+        case .card: 0.10
+        case .pane: 0.16
+        case .popup: 0.25
+        }
+    }
+
+    private var shadowRadius: CGFloat {
+        switch level {
+        case .card: 4
+        case .pane: 8
+        case .popup: 16
+        }
+    }
+
+    private var shadowY: CGFloat {
+        switch level {
+        case .card: 2
+        case .pane: 3
+        case .popup: 8
+        }
     }
 }
 
@@ -492,56 +633,35 @@ extension Color {
     }
 }
 
-// MARK: - Geist font support (dormant — product type is SF Pro + SF Mono)
+// MARK: - Bundled app fonts (Inter + JetBrains Mono — Unsloth restyle)
+
+import CoreText
+import Foundation
 
 extension Font {
 
-    nonisolated(unsafe) static var geistAvailable: Bool = false
+    /// True when the bundled Inter variable font registered successfully.
+    nonisolated(unsafe) static var interAvailable: Bool = false
+    /// True when the bundled JetBrains Mono variable font registered successfully.
+    nonisolated(unsafe) static var jbmAvailable: Bool = false
 
     /// Call once from `VibeCoderApp.init()` before any views render.
-    /// Currently a no-op — DEV PLAN reverted from Geist to SF Pro on
-    /// 2026-06-01 ("the system font feels better"). The `.geist(...)`
-    /// factory below already falls back to `.system(...)`, so this
-    /// non-registration is invisible to call sites.
-    /// To enable Geist later: bundle the 3 TTFs, populate this body.
-    static func registerGeist() {
-        geistAvailable = false
+    /// Registers the bundled variable TTFs (App/Resources/Fonts/) with
+    /// CoreText so `.custom("Inter Variable" / "JetBrains Mono", ...)`
+    /// resolves. Registration is per-process and idempotent.
+    static func registerAppFonts() {
+        interAvailable = registerFontBundleResource("InterVariable.ttf")
+        jbmAvailable = registerFontBundleResource("JetBrainsMonoVariable.ttf")
     }
 
-    /// Geist factory with SF Pro fallback. Use anywhere typography
-    /// matters but you don't want to commit to a specific font yet.
-    static func geist(_ size: CGFloat, weight: GeistWeight = .regular) -> Font {
-        guard geistAvailable else {
-            return .system(size: size, weight: weight.swiftUIWeight)
-        }
-        return .custom(weight.postScriptName, size: size)
-    }
-
-    // Semantic shortcuts
-    static var geistBody:     Font { .geist(13) }
-    static var geistCaption:  Font { .geist(11) }
-    static var geistSmall:    Font { .geist(10) }
-    static var geistLabel:    Font { .geist(12, weight: .medium) }
-    static var geistHeadline: Font { .geist(14, weight: .semibold) }
-    static var geistTitle:    Font { .geist(16, weight: .semibold) }
-}
-
-enum GeistWeight {
-    case regular, medium, semibold
-
-    var postScriptName: String {
-        switch self {
-        case .regular:  return "Geist-Regular"
-        case .medium:   return "Geist-Medium"
-        case .semibold: return "Geist-SemiBold"
-        }
-    }
-
-    var swiftUIWeight: Font.Weight {
-        switch self {
-        case .regular:  return .regular
-        case .medium:   return .medium
-        case .semibold: return .semibold
-        }
+    private static func registerFontBundleResource(_ resourceName: String) -> Bool {
+        // Files are copied into the app bundle's Resources root, so the
+        // name already carries the .ttf extension; look it up extension-less.
+        guard let url = Bundle.main.url(forResource: resourceName, withExtension: nil)
+            ?? Bundle.main.url(forResource: (resourceName as NSString).deletingPathExtension,
+                               withExtension: "ttf")
+        else { return false }
+        return CTFontManagerRegisterFontsForURLs([url] as CFArray, .process, nil)
     }
 }
+

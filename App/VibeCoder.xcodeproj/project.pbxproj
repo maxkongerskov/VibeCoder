@@ -105,6 +105,12 @@
 		70E8869F4B78981425C43818 /* GoalStatusBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB983BCC075CAEEA0A2259AC /* GoalStatusBanner.swift */; };
 		716F4AB9E33D72922B204279 /* ContextMeterCalibrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1204CF07B9083E2642E452A /* ContextMeterCalibrationTests.swift */; };
 		717BED9AB1001AB0DA79C19C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = "TEMP_AC32607F-D525-43FB-B715-726E3698238C" /* Assets.xcassets */; };
+		C0DE504A7E47F1E1D0000B21 /* InterVariable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000B11 /* InterVariable.ttf */; };
+		C0DE504A7E47F1E1D0000B22 /* InterVariable-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000B12 /* InterVariable-Italic.ttf */; };
+		C0DE504A7E47F1E1D0000B23 /* JetBrainsMonoVariable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000B13 /* JetBrainsMonoVariable.ttf */; };
+		C0DE504A7E47F1E1D0000B24 /* JetBrainsMonoVariable-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000B14 /* JetBrainsMonoVariable-Italic.ttf */; };
+		C0DE504A7E47F1E1D0000B25 /* LICENSE-Inter.txt in Resources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000B15 /* LICENSE-Inter.txt */; };
+		C0DE504A7E47F1E1D0000B26 /* LICENSE-JetBrainsMono.txt in Resources */ = {isa = PBXBuildFile; fileRef = C0DE504A7E47F1E1D0000B16 /* LICENSE-JetBrainsMono.txt */; };
 		720030DFD8731323DB1493AD /* PendingAssistantBubble.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10974E60D98FF052379A1C0F /* PendingAssistantBubble.swift */; };
 		773C6572CC141BA443760189 /* PlanProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D63574D811CBC8BF3B770423 /* PlanProjectionTests.swift */; };
 		7B13AD41508E99A3F28A4EDB /* InspectorSubagentsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 025C8E94D573E1ED4B41D347 /* InspectorSubagentsUITests.swift */; };
@@ -460,6 +466,12 @@
 		FFF72CF9DEE812F94145E8DF /* SidebarShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarShell.swift; sourceTree = "<group>"; };
 		"TEMP_5898AD60-AB8E-433A-B74D-A5469BF93176" /* VibeCoder.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = VibeCoder.xcodeproj; sourceTree = "<group>"; };
 		"TEMP_AC32607F-D525-43FB-B715-726E3698238C" /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C0DE504A7E47F1E1D0000B11 /* InterVariable.ttf */ = {isa = PBXFileReference; lastKnownFileType = text; path = InterVariable.ttf; sourceTree = "<group>"; };
+		C0DE504A7E47F1E1D0000B12 /* InterVariable-Italic.ttf */ = {isa = PBXFileReference; lastKnownFileType = text; path = InterVariable-Italic.ttf; sourceTree = "<group>"; };
+		C0DE504A7E47F1E1D0000B13 /* JetBrainsMonoVariable.ttf */ = {isa = PBXFileReference; lastKnownFileType = text; path = JetBrainsMonoVariable.ttf; sourceTree = "<group>"; };
+		C0DE504A7E47F1E1D0000B14 /* JetBrainsMonoVariable-Italic.ttf */ = {isa = PBXFileReference; lastKnownFileType = text; path = JetBrainsMonoVariable-Italic.ttf; sourceTree = "<group>"; };
+		C0DE504A7E47F1E1D0000B15 /* LICENSE-Inter.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE-Inter.txt; sourceTree = "<group>"; };
+		C0DE504A7E47F1E1D0000B16 /* LICENSE-JetBrainsMono.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE-JetBrainsMono.txt; sourceTree = "<group>"; };
 		"TEMP_C1B52DD4-2FD3-4367-A81E-23729E4A433A" /* VibeCoderApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VibeCoderApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -864,9 +876,23 @@
 			path = Projects;
 			sourceTree = "<group>";
 		};
+		C0DE504A7E47F1E1D0000B01 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				C0DE504A7E47F1E1D0000B11 /* InterVariable.ttf */,
+				C0DE504A7E47F1E1D0000B12 /* InterVariable-Italic.ttf */,
+				C0DE504A7E47F1E1D0000B13 /* JetBrainsMonoVariable.ttf */,
+				C0DE504A7E47F1E1D0000B14 /* JetBrainsMonoVariable-Italic.ttf */,
+				C0DE504A7E47F1E1D0000B15 /* LICENSE-Inter.txt */,
+				C0DE504A7E47F1E1D0000B16 /* LICENSE-JetBrainsMono.txt */,
+			);
+			path = Resources/Fonts;
+			sourceTree = "<group>";
+		};
 		D20D666AD2B9C1E6E79B7C6B = {
 			isa = PBXGroup;
 			children = (
+				C0DE504A7E47F1E1D0000B01 /* Fonts */,
 				9A1BA2C45055FDB16CC4D146 /* Packages */,
 				BAEE6C5F48E889C820D6FC03 /* Services */,
 				B868E36475AF764B6CC12E39 /* Tests */,
@@ -990,6 +1016,12 @@
 			files = (
 				717BED9AB1001AB0DA79C19C /* Assets.xcassets in Resources */,
 				A477E95E6E1E8B6969A3CB97 /* VibeCoder.xcodeproj in Resources */,
+				C0DE504A7E47F1E1D0000B21 /* InterVariable.ttf in Resources */,
+				C0DE504A7E47F1E1D0000B22 /* InterVariable-Italic.ttf in Resources */,
+				C0DE504A7E47F1E1D0000B23 /* JetBrainsMonoVariable.ttf in Resources */,
+				C0DE504A7E47F1E1D0000B24 /* JetBrainsMonoVariable-Italic.ttf in Resources */,
+				C0DE504A7E47F1E1D0000B25 /* LICENSE-Inter.txt in Resources */,
+				C0DE504A7E47F1E1D0000B26 /* LICENSE-JetBrainsMono.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
