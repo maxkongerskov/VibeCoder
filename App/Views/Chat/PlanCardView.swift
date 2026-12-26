@@ -38,8 +38,7 @@ struct PlanCardView: View {
             }
         }
         .padding(10)
-        .background(Theme.Palette.surface.opacity(0.4))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .glassCard()
     }
 
     private var header: some View {

@@ -82,9 +82,9 @@ struct ToolCallView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(headerBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7).stroke(borderColor, lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: 8).stroke(borderColor, lineWidth: 0.5)
                 )
             }
             .buttonStyle(.plain)
@@ -103,7 +103,7 @@ struct ToolCallView: View {
                 }
                 .padding(10)
                 .background(Color(NSColor.textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }

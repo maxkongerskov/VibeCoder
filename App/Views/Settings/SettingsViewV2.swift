@@ -733,9 +733,8 @@ struct AboutView: View {
 // `settingsCard` is the single card surface for every settings pane.
 //
 // Contract:
-//   • `Theme.Palette.subtle` fill
-//   • Hairline `Theme.Palette.divider` stroke
-//   • `Theme.Radius.card` corner radius
+//   • Unsloth glass surface (rims + hairline + soft shadow)
+//   • `Theme.Radius.card` corner radius (12)
 //   • Full-width frame — never half-cards, regardless of content size
 //
 // `internal` so every settings view in the App target can call it.
@@ -749,14 +748,7 @@ func settingsCard<Content: View>(
     }
     .padding(Theme.Spacing.m)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-        RoundedRectangle(cornerRadius: Theme.Radius.card)
-            .fill(Theme.Palette.subtle)
-    )
-    .overlay(
-        RoundedRectangle(cornerRadius: Theme.Radius.card)
-            .stroke(Theme.Palette.divider, lineWidth: 0.5)
-    )
+    .glassCard()
 }
 
 // MARK: - Preview

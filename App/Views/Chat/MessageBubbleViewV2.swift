@@ -57,39 +57,34 @@ struct MessageBubbleViewV2: View {
 
     // MARK: - User (right-fixed — mirror of assistant)
 
+    /// Flat Unsloth-style user row — no bubble fill; right-aligned text
+    /// block (Inter medium) with a whisper-quiet tint on hover only.
+    /// Copy chip appears on hover under the same right edge.
     private var userBubble: some View {
-        // Full-width column. Everything pins to trailing (right).
-        // Height always matches the full wrapped text so the next block
-        // (assistant) cannot overlap, no matter how long the prompt is.
-        VStack(alignment: .trailing, spacing: 0) {
-
-            // 1) Speech pill — right edge, wraps at max width, start of
-            //    text always at the top of the pill (never mid-clip).
-            HStack(spacing: 0) {
-                Spacer(minLength: Self.userLeadingGutter)
-                UserSpeechPill(
-                    text: message.content,
-                    fontSize: fontSize,
-                    maxWidth: Self.maxUserPillWidth
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(message.content)
+                .font(Theme.Typography.bodyMedium)
+                .foregroundColor(Theme.Palette.primary)
+                .lineLimit(nil)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: Self.maxUserPillWidth, alignment: .trailing)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.bubble)
+                        .fill(Theme.Palette.bubbleUser)
+                        .opacity(isHovered ? 1.0 : 0.0)
                 )
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
 
-            // 2) Hard vertical gap — cannot collapse (unlike VStack spacing).
-            Color.clear
-                .frame(height: Self.bodyToCopyGap)
-                .frame(maxWidth: .infinity)
-
-            // 3) Copy — same right edge as the column / pill.
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
+            if isHovered {
                 CopyChip(text: message.content)
-                    .opacity(isHovered ? 1.0 : 0.7)
+                    .opacity(0.7)
+                    .transition(.opacity)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.bottom, Self.userTurnBottomGap)
+        .animation(Theme.Motion.quick, value: isHovered)
         .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
@@ -270,80 +265,6 @@ struct MessageBubbleViewV2: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-}
-
-// MARK: - User speech pill (wrap + full height)
-
-/// Right-aligned user prompt bubble.
-///
-/// Uses a custom `Layout` so long prompts wrap at `maxWidth` and report
-/// their **true** height. The previous `.fixedSize(horizontal: true,
-/// vertical: true)` path measured unwrapped ideal size, clipped the
-/// text, and left the assistant row sitting on top of the overflow.
-private struct UserSpeechPill: View {
-    let text: String
-    let fontSize: CGFloat
-    let maxWidth: CGFloat
-
-    var body: some View {
-        WrappingBubbleLayout(maxWidth: maxWidth) {
-            Text(text)
-                .font(Theme.Typography.body(size: fontSize))
-                .foregroundStyle(Theme.Palette.primary)
-                .multilineTextAlignment(.leading)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: 16,
-                        bottomLeadingRadius: 16,
-                        bottomTrailingRadius: 16,
-                        topTrailingRadius: 4,
-                        style: .continuous
-                    )
-                    .fill(Theme.Palette.bubbleUser)
-                )
-                .textSelection(.enabled)
-        }
-        // Keep the pill on the trailing edge of its slot.
-        .frame(maxWidth: maxWidth, alignment: .trailing)
-    }
-}
-
-/// Single-child layout: propose up to `maxWidth`, size to the child's
-/// wrapped fit. Short prompts hug; long prompts wrap and grow downward.
-private struct WrappingBubbleLayout: Layout {
-    var maxWidth: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let limit = maxWidth > 0 ? maxWidth : (proposal.width ?? 0)
-        let widthCap = min(limit, proposal.width ?? limit)
-        guard widthCap > 0 else {
-            return child.sizeThatFits(proposal)
-        }
-        let fitted = child.sizeThatFits(
-            ProposedViewSize(width: widthCap, height: proposal.height)
-        )
-        // Hug short content; never exceed the wrap cap.
-        let width = min(max(fitted.width, 0), widthCap)
-        return CGSize(width: width, height: max(fitted.height, 0))
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        guard let child = subviews.first else { return }
-        child.place(
-            at: bounds.origin,
-            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
-        )
     }
 }
 

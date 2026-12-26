@@ -721,23 +721,15 @@ struct InputBarViewV2: View {
         .padding(.vertical, topPad)
         // BuildCode resting thickness + full card width before chrome.
         .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
-                .fill(Theme.Palette.subtle)
-                .shadow(
-                    color: Color.black.opacity(focused ? 0.12 : 0.10),
-                    radius: focused ? 18 : 12,
-                    y: focused ? 8 : 5
-                )
-        )
+        .glassPane(level: .pane)
         .overlay(
             RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
                 .strokeBorder(
-                    // Neutral hairline only — no orange/accent focus ring.
-                    // Drop target keeps a soft primary lift so files still feel catchable.
+                    // Neutral hairline; green-tint lift when focused
+                    // (Unsloth composer ring, subtle).
                     isDropTarget
-                        ? Color.primary.opacity(0.18)
-                        : Color.primary.opacity(cardHovering || focused ? 0.10 : 0.08),
+                        ? Theme.Palette.accent.opacity(0.35)
+                        : Color.primary.opacity(cardHovering || focused ? 0.12 : 0.08),
                     lineWidth: isDropTarget ? 1.25 : 1
                 )
         )
