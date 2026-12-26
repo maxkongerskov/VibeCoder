@@ -122,6 +122,12 @@ public actor ProductCodingLoop {
         rotateStatusLine(orchestrator: orchestrator, worker: worker) != nil
     }
 
+    /// Handoff status once a task is blocked. The chat banner uses a longer sentence.
+    public static let blockedStatusLine = "blocked"
+
+    /// Handoff status when the only planned task is a short greeting.
+    public static let needsRealProblemStatus = "awaiting a task. Code mode needs a real problem"
+
     public private(set) var phase: CodingLoopPhase = .idle
     /// True only after this submit respawned a worker for a finished task at 50 percent or more.
     public private(set) var workerRotated = false
@@ -138,8 +144,12 @@ public actor ProductCodingLoop {
     private let now: @Sendable () -> Date
     private var worker: (any LoopWorkerSession)?
     private var document: HandoffDocument
+    /// Fired after a blocked task is written to handoff.md, so the host can refresh the icon.
+    private var blockedRefresh: (@Sendable () -> Void)?
     private var exchanges = 0
     private var sentPrompts: [String] = []
+    /// First findings.md line that belongs to the problem passed to `submit`.
+    private var readFromLine = 1
 
     public init(
         projectRoot: URL,
@@ -163,6 +173,11 @@ public actor ProductCodingLoop {
     public func promptsSent() -> [String] { sentPrompts }
 
     public func handoff() -> HandoffDocument { document }
+
+    /// Host hook. Runs after the blocked task is already in the handoff file.
+    public func setBlockedRefresh(_ hook: @escaping @Sendable () -> Void) {
+        blockedRefresh = hook
+    }
 
     /// Icon status for this loop. Mode off wins, then running, blocked, either role's rotate, otherwise idle.
     public func iconStatus(mode: LoopSessionMode) -> LoopIconStatus {
@@ -198,6 +213,12 @@ public actor ProductCodingLoop {
         if unfinished {
             document.statusLine = "parked tasks are waiting for confirmation"
             phase = .awaitingConfirmation
+        } else if document.tasks.contains(where: { $0.status == .blocked }) {
+            document.statusLine = Self.blockedStatusLine
+            if document.findingsPointer.isEmpty {
+                document.findingsPointer = findingsPointerText()
+            }
+            phase = .awaitingTask
         } else {
             document.statusLine = "awaiting a task"
             if document.findingsPointer.isEmpty {
@@ -216,14 +237,26 @@ public actor ProductCodingLoop {
     }
 
     /// A new human problem. Replaces the task list and runs it.
+    /// Leftover `findings.md.*` files are archived first so the new pointer
+    /// does not treat them as this problem. `confirmParked` does not archive.
     public func submit(problem: String) async throws {
         workerRotated = false
         orchestratorRotated = false
+        try archivePriorSessions()
         let tasks = await planner.dissect(problem)
         let orchestratorTurn = await planner.orchestratorTurn(problem)
         let parked = document.tasks
             .filter { $0.status == .open || $0.status == .inProgress }
             .map(\.id)
+        if Self.isGreetingFallback(tasks) {
+            try archivePriorSessions()
+            document.tasks = []
+            document.findingsPointer = findingsPointerText()
+            document.statusLine = Self.needsRealProblemStatus
+            phase = .awaitingTask
+            try persistHandoff()
+            return
+        }
         document.tasks = tasks
         if parked.isEmpty {
             document.statusLine = "working"
@@ -251,7 +284,9 @@ public actor ProductCodingLoop {
             }
         }
         if phase != .stopped {
-            if let line = Self.rotateStatusLine(orchestrator: orchestratorRotated, worker: workerRotated) {
+            if document.tasks.contains(where: { $0.status == .blocked }) {
+                document.statusLine = Self.blockedStatusLine
+            } else if let line = Self.rotateStatusLine(orchestrator: orchestratorRotated, worker: workerRotated) {
                 document.statusLine = line
             } else {
                 document.statusLine = "awaiting a task"
@@ -277,8 +312,7 @@ public actor ProductCodingLoop {
                 respawns += 1
                 document.tasks[index].respawnCount = respawns
                 if respawns >= Self.respawnCap {
-                    document.tasks[index].status = .blocked
-                    try persistHandoff()
+                    try markBlocked(index: index)
                     return
                 }
                 try await respawnWorker()
@@ -305,8 +339,7 @@ public actor ProductCodingLoop {
                 document.tasks[index].respawnCount = respawns
                 try persistHandoff()
                 if respawns >= Self.respawnCap {
-                    document.tasks[index].status = .blocked
-                    try persistHandoff()
+                    try markBlocked(index: index)
                     return
                 }
                 try await respawnWorker()
@@ -314,11 +347,11 @@ public actor ProductCodingLoop {
             case .finished(let text) where LoopWorkerReport.isBlocked(text):
                 failures += 1
                 document.tasks[index].failureCount = failures
-                document.tasks[index].status = .blocked
                 let recorded = text.hasSuffix("\n") ? text : text + "\n"
                 try LoopStore.appendSession(paths: paths, id: sessionID, text: recorded)
-                try persistHandoff()
+                try markBlocked(index: index)
                 try rotateSessions()
+                try persistHandoff()
                 return
             case .finished(let text):
                 finishedText = text
@@ -326,13 +359,13 @@ public actor ProductCodingLoop {
 
             let verify = await verifier.verify(projectRoot: projectRoot)
             if verify.missingCommand {
-                document.tasks[index].status = .blocked
                 try LoopStore.appendSession(
                     paths: paths,
                     id: sessionID,
                     text: verify.output + "\n")
-                try persistHandoff()
+                try markBlocked(index: index)
                 try rotateSessions()
+                try persistHandoff()
                 return
             }
             if verify.exitCode == 0 {
@@ -354,9 +387,9 @@ public actor ProductCodingLoop {
                 text: verify.output)
             try persistHandoff()
             if failures >= Self.failureCap {
-                document.tasks[index].status = .blocked
-                try persistHandoff()
+                try markBlocked(index: index)
                 try rotateSessions()
+                try persistHandoff()
                 return
             }
         }
@@ -439,9 +472,80 @@ public actor ProductCodingLoop {
         document.findingsPointer = findingsPointerText()
     }
 
+    /// Writes the task as blocked, then tells the host. The file is updated before the hook runs.
+    private func markBlocked(index: Int) throws {
+        guard document.tasks.indices.contains(index) else { return }
+        document.tasks[index].status = .blocked
+        document.statusLine = Self.blockedStatusLine
+        try persistHandoff()
+        blockedRefresh?()
+    }
+
     private func persistHandoff() throws {
         try LoopStore.writeHandoff(paths: paths, text: document.render())
     }
+
+    /// Merges leftover session files into findings.md and moves the read
+    /// boundary to the first line that is not that archive.
+    private func archivePriorSessions() throws {
+        try LoopStore.rotateSessionFiles(paths: paths)
+        let findings = (try? LoopStore.read(paths.findings)) ?? ""
+        readFromLine = Self.nextFindingsLine(after: findings)
+    }
+
+    static func nextFindingsLine(after findings: String) -> Int {
+        if findings.isEmpty { return 1 }
+        var parts = findings.components(separatedBy: "\n")
+        if findings.hasSuffix("\n"), parts.last?.isEmpty == true {
+            parts.removeLast()
+        }
+        return parts.count + 1
+    }
+
+    /// True when the planner produced only the fallback T1 and its goal is a short hello.
+    static func isGreetingFallback(_ tasks: [LoopTask]) -> Bool {
+        guard tasks.count == 1, let task = tasks.first else { return false }
+        guard task.id == "T1", task.subitems.isEmpty else { return false }
+        guard task.status == .open || task.status == .inProgress else { return false }
+        return isTrivialGreetingGoal(task.goal)
+    }
+
+    static func isTrivialGreetingGoal(_ raw: String) -> Bool {
+        let tokens = greetingTokens(raw)
+        guard (1...6).contains(tokens.count) else { return false }
+        if greetingPhrases.contains(tokens.joined(separator: " ")) { return true }
+        guard tokens.contains(where: { greetingCores.contains($0) }) else { return false }
+        return tokens.allSatisfy { greetingCores.contains($0) || greetingFillers.contains($0) }
+    }
+
+    private static func greetingTokens(_ raw: String) -> [String] {
+        let cleaned = raw.lowercased().map { character -> Character in
+            if character.isLetter || character.isNumber { return character }
+            return " "
+        }
+        return String(cleaned).split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    private static let greetingCores: Set<String> = [
+        "hey", "hi", "hii", "hello", "hiya", "heya", "bro", "bros",
+        "thanks", "thank", "thankyou", "yo", "sup", "howdy", "hola",
+        "cheers", "ty", "thx", "gm", "wassup", "whatsup", "whats",
+    ]
+
+    private static let greetingFillers: Set<String> = [
+        "you", "there", "ya", "yah", "man", "dude", "guys", "good",
+        "morning", "afternoon", "evening", "night", "what", "up",
+        "is", "it", "for", "the", "a", "an", "your", "all", "so",
+        "much", "very", "please", "pls", "u", "mate", "friend",
+        "buddy", "pal", "help", "and", "my", "just", "saying", "to",
+        "too", "again", "how", "are", "doing", "going", "today",
+    ]
+
+    private static let greetingPhrases: Set<String> = [
+        "good morning", "good afternoon", "good evening", "good night",
+        "how are you", "hows it going", "how is it going",
+        "whats up", "what is up", "thank you",
+    ]
 
     private func findingsPointerText() -> String {
         let findings = (try? LoopStore.read(paths.findings)) ?? ""
@@ -449,7 +553,11 @@ public actor ProductCodingLoop {
         if lines == 0 {
             return ".loop/findings.md is empty. Read it from the start."
         }
-        return ".loop/findings.md has \(lines) lines. Read it from the start. Detail for session \(sessionID) is in .loop/findings.md.\(sessionID) until rotation."
+        let detail = "Detail for session \(sessionID) is in .loop/findings.md.\(sessionID) until rotation."
+        if readFromLine <= 1 {
+            return ".loop/findings.md has \(lines) lines. Read it from the start. \(detail)"
+        }
+        return ".loop/findings.md has \(lines) lines. Read it from line \(readFromLine). Do not treat earlier lines as this problem. \(detail)"
     }
 
     private func idlePrompt() -> String {

@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import AgentCore
 @testable import VibeCoderApp
 
 final class LoopModeComposerTests: XCTestCase {
@@ -245,6 +246,144 @@ final class LoopModeComposerTests: XCTestCase {
         XCTAssertTrue(row.contains("showsBlock"))
         XCTAssertTrue(row.contains("LoopWorkerReport.isBlocked"))
         XCTAssertTrue(chat.contains("\"waiting-for-approval\""))
+    }
+
+    func testVisibleLiveTextCapsTheMidChatCardOnly() throws {
+        XCTAssertEqual(LoopLiveTurnCopy.visibleLineCap, 12)
+        XCTAssertEqual(LoopLiveTurnCopy.visibleCharCap, 800)
+
+        XCTAssertEqual(LoopLiveTurnCopy.visibleLiveText(""), "")
+        XCTAssertEqual(LoopLiveTurnCopy.visibleLiveText("  \n"), "")
+        XCTAssertEqual(LoopLiveTurnCopy.visibleLiveText("hello"), "hello")
+
+        let twelve = (1...12).map { "row \($0)" }.joined(separator: "\n")
+        XCTAssertEqual(LoopLiveTurnCopy.visibleLiveText(twelve), twelve)
+
+        let thirteen = (1...13).map { "row \($0)" }.joined(separator: "\n")
+        let lastTwelve = (2...13).map { "row \($0)" }.joined(separator: "\n")
+        XCTAssertEqual(LoopLiveTurnCopy.visibleLiveText(thirteen), "…" + lastTwelve)
+        XCTAssertFalse(LoopLiveTurnCopy.visibleLiveText(thirteen).contains("row 1\n"))
+        XCTAssertEqual(
+            LoopLiveTurnCopy.visibleLiveText(thirteen)
+                .components(separatedBy: "\n").count,
+            12)
+
+        let exact = String(repeating: "c", count: LoopLiveTurnCopy.visibleCharCap)
+        XCTAssertEqual(LoopLiveTurnCopy.visibleLiveText(exact), exact)
+        let over = String(repeating: "d", count: LoopLiveTurnCopy.visibleCharCap + 1)
+        XCTAssertEqual(
+            LoopLiveTurnCopy.visibleLiveText(over),
+            "…" + String(repeating: "d", count: LoopLiveTurnCopy.visibleCharCap))
+
+        let longLines = (1...20).map { index in
+            String(format: "%03d-", index) + String(repeating: "x", count: 90)
+        }.joined(separator: "\n")
+        let both = LoopLiveTurnCopy.visibleLiveText(longLines)
+        XCTAssertTrue(both.hasPrefix("…"))
+        XCTAssertLessThanOrEqual(both.count, LoopLiveTurnCopy.visibleCharCap + 1)
+        XCTAssertTrue(longLines.hasSuffix(String(both.dropFirst())))
+        XCTAssertTrue(both.contains("020-"))
+        XCTAssertFalse(both.contains("001-"))
+        XCTAssertLessThanOrEqual(
+            both.components(separatedBy: "\n").count,
+            LoopLiveTurnCopy.visibleLineCap)
+
+        let chat = try appSource("Views/ChatView.swift")
+        let row = region(chat, from: "private struct LoopLiveTurnRow", to: "private final class TextBox")
+        XCTAssertTrue(row.contains("LoopLiveTurnCopy.visibleLiveText(text)"))
+        XCTAssertTrue(row.contains("lineLimit(LoopLiveTurnCopy.visibleLineCap)"))
+        XCTAssertTrue(row.contains("truncationMode(.head)"))
+        XCTAssertTrue(
+            row.contains("text: text"),
+            "Working / waiting-for-approval / Blocked still see the full live text")
+        let finish = region(chat, from: "func finishVisibleTurn()", to: "func applyCodeMode(")
+        XCTAssertTrue(finish.contains("drainSettled()"))
+        XCTAssertTrue(finish.contains("visibleReply"))
+        XCTAssertFalse(finish.contains("visibleLiveText"))
+        let reply = region(chat, from: "private static func visibleReply(", to: "func resolveModel(")
+        XCTAssertTrue(reply.contains("loopVisibleText"))
+        XCTAssertFalse(reply.contains("visibleLiveText"))
+        let settled = region(chat, from: "func drainSettled()", to: "private struct LoopLiveTurnRow")
+        XCTAssertTrue(settled.contains("settled.joined"))
+        XCTAssertFalse(settled.contains("visibleLiveText"))
+        XCTAssertFalse(settled.contains("visibleCharCap"))
+    }
+
+    func testBannerFollowsBlockedAndWaitingAndSettlesBlocked() throws {
+        XCTAssertEqual(
+            LoopChatStatusCopy.line(phase: .running, icon: .running, liveRow: "Blocked"),
+            LoopChatStatusCopy.blocked)
+        XCTAssertNotEqual(
+            LoopChatStatusCopy.line(phase: .running, icon: .running, liveRow: "Blocked"),
+            LoopChatStatusCopy.working)
+        XCTAssertEqual(
+            LoopChatStatusCopy.line(
+                phase: .running,
+                icon: .running,
+                liveRow: LoopLiveTurnCopy.waitingForApproval),
+            LoopChatStatusCopy.waitingForApproval)
+        XCTAssertNotEqual(
+            LoopChatStatusCopy.line(
+                phase: .running,
+                icon: .running,
+                liveRow: LoopLiveTurnCopy.waitingForApproval),
+            LoopChatStatusCopy.working)
+        XCTAssertEqual(
+            LoopChatStatusCopy.line(phase: .running, icon: .running, liveRow: "Working"),
+            LoopChatStatusCopy.working)
+        XCTAssertEqual(
+            LoopChatStatusCopy.line(phase: .running, icon: .running, liveRow: nil),
+            LoopChatStatusCopy.working)
+        XCTAssertEqual(
+            LoopChatStatusCopy.line(phase: .awaitingTask, icon: .blocked, liveRow: nil),
+            LoopChatStatusCopy.blocked)
+        XCTAssertNotEqual(
+            LoopChatStatusCopy.line(phase: .awaitingTask, icon: .blocked, liveRow: nil),
+            LoopChatStatusCopy.working)
+        XCTAssertNotEqual(
+            LoopChatStatusCopy.line(phase: .awaitingTask, icon: .blocked, liveRow: nil),
+            LoopChatStatusCopy.ready)
+        XCTAssertEqual(
+            LoopChatStatusCopy.line(phase: .awaitingTask, icon: .idle, liveRow: nil),
+            LoopChatStatusCopy.ready)
+        XCTAssertEqual(
+            LoopChatStatusCopy.line(phase: .awaitingConfirmation, icon: .idle, liveRow: nil),
+            LoopChatStatusCopy.parked)
+
+        XCTAssertEqual(
+            LoopCardStatusCopy.icon(proposed: .blocked, blockedCount: 0, hasOpenWork: true),
+            .running)
+        XCTAssertEqual(
+            LoopCardStatusCopy.icon(proposed: .blocked, blockedCount: 0, hasOpenWork: false),
+            .idle)
+        XCTAssertEqual(
+            LoopCardStatusCopy.icon(proposed: .blocked, blockedCount: 1, hasOpenWork: true),
+            .blocked)
+        XCTAssertEqual(
+            LoopCardStatusCopy.icon(proposed: .running, blockedCount: 0, hasOpenWork: true),
+            .running)
+
+        let chat = try appSource("Views/ChatView.swift")
+        let phaseChange = region(chat, from: ".onChange(of: codingLoop.phase)", to: "exportConversationRequested")
+        XCTAssertTrue(phaseChange.contains("syncLoopBanner()"))
+        XCTAssertFalse(phaseChange.contains("Coding loop is working."))
+        let card = region(chat, from: "private struct LoopProgressCard", to: "final class CodingLoopHost")
+        XCTAssertTrue(card.contains("LoopCardStatusCopy.icon"))
+        XCTAssertTrue(card.contains("blockedCount"))
+        XCTAssertTrue(card.contains("onChange(of: status)"))
+        let submit = region(chat, from: "func submit(_ problem: String)", to: "func confirm()")
+        guard let running = submit.range(of: "iconStatus = .running"),
+              let call = submit.range(of: "loop?.submit") else {
+            XCTFail("submit must publish running before the loop replaces the handoff")
+            return
+        }
+        XCTAssertLessThan(running.lowerBound, call.lowerBound)
+        XCTAssertFalse(
+            String(submit[..<call.lowerBound]).contains("refreshIconStatus"),
+            "a pre-submit icon read can still be blocked while the new task is in progress")
+        XCTAssertTrue(chat.contains("setBlockedRefresh"))
+        XCTAssertTrue(chat.contains("refreshIconIfBlockedPing"))
+        XCTAssertTrue(chat.contains("LoopChatStatusCopy.line"))
     }
 
     private func closureCallsArm(_ source: String, marker: String) -> Bool {

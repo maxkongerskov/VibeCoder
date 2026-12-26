@@ -153,17 +153,11 @@ struct ChatView: View {
                             .padding(.bottom, 176)
                     }
                 }
-                .onChange(of: codingLoop.phase) { _, phase in
-                    switch phase {
-                    case .awaitingTask:
-                        viewModel.statusLine = "Coding loop ready. The next message is the task."
-                    case .awaitingConfirmation:
-                        viewModel.statusLine = "Coding loop has unfinished tasks. Send continue, or send a new problem."
-                    case .running:
-                        viewModel.statusLine = "Coding loop is working."
-                    case .idle, .stopped:
-                        break
-                    }
+                .onChange(of: codingLoop.phase) { _, _ in
+                    syncLoopBanner()
+                }
+                .onChange(of: codingLoop.iconStatus) { _, _ in
+                    syncLoopBanner()
                 }
         }
         .background(Theme.Palette.canvas)
@@ -273,8 +267,12 @@ struct ChatView: View {
             guard codingLoop.hasLiveTurn else { return }
             while !Task.isCancelled && codingLoop.hasLiveTurn {
                 codingLoop.pullLive()
+                await codingLoop.refreshIconIfBlockedPing()
+                syncLoopBanner()
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
+            await codingLoop.refreshIconIfBlockedPing()
+            syncLoopBanner()
         }
     }
 
@@ -692,6 +690,26 @@ struct ChatView: View {
         let runStartMessageID: UUID?
     }
 
+    /// Check if a block contains the compaction boundary message.
+    private static func shouldShowCompactionDivider(block: RenderBlock, boundaryID: UUID?) -> Bool {
+        guard let boundaryID else { return false }
+        // Check the display message (user messages or main assistant message).
+        if block.displayMessage.id == boundaryID { return true }
+        // Check all messages in the assistant turn.
+        return block.assistantTurnMessages.contains { $0.id == boundaryID }
+    }
+
+    /// Visual divider shown at the compaction boundary.
+    private var compactionDividerView: some View {
+        VStack(spacing: 4) {
+            Text("Compacted")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.Palette.secondary)
+            Divider()
+        }
+        .padding(.vertical, 8)
+    }
+
     private var renderBlocks: [RenderBlock] {
         let visible = viewModel.conversation.messages.filter(\.appearsInTranscript)
         var out: [RenderBlock] = []
@@ -948,7 +966,8 @@ struct ChatView: View {
 
                     // Compaction / harness notices — narrate silent wire work.
                     // User-stop markers render under the assistant turn instead.
-                    ForEach(viewModel.transcriptNotices.filter { $0.kind != .userStopped }) { notice in
+                    let filteredNotices = viewModel.transcriptNotices.filter { $0.kind != .userStopped }
+                    ForEach(filteredNotices) { notice in
                         TranscriptNoticeCard(notice: notice) {
                             viewModel.dismissTranscriptNotice(notice.id)
                         }
@@ -957,6 +976,15 @@ struct ChatView: View {
                     }
 
                     ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                        // Insert a "Compacted" divider before the block that contains
+                        // the compaction boundary message (if any).
+                        if Self.shouldShowCompactionDivider(
+                            block: block,
+                            boundaryID: viewModel.conversation.compactionBoundaryMessageId
+                        ) {
+                            compactionDividerView
+                        }
+
                         transcriptBlock(
                             block: block,
                             index: index,
@@ -1045,10 +1073,12 @@ struct ChatView: View {
                 scrollToLatest(proxy: proxy, animated: false)
             }
             .onChange(of: codingLoop.liveText) { _, _ in
+                syncLoopBanner()
                 guard stickToBottom else { return }
                 scrollToLatest(proxy: proxy, animated: false)
             }
             .onChange(of: codingLoop.liveMoment) { _, moment in
+                syncLoopBanner()
                 guard stickToBottom else { return }
                 scrollToLatest(proxy: proxy, animated: moment == nil)
             }
@@ -1268,6 +1298,34 @@ struct ChatView: View {
         return messageID
     }
 
+    /// Banner follows the live row, then a settled blocked icon, then the phase.
+    private func syncLoopBanner() {
+        guard codingLoop.ownsComposer || codingLoop.hasLiveTurn else { return }
+        let approval = LoopLiveTurnCopy.approvalPending(
+            shell: app.shellApprovalCoordinatorService.pending != nil
+                || app.shellApprovalCoordinatorService.queuedCount > 0,
+            patch: app.patchReviewCoordinator.pendingBatch != nil
+                || app.patchReviewCoordinator.queuedCount > 0,
+            plan: app.planApprovalCoordinator.pendingPlan != nil,
+            question: app.userQuestionCoordinator.pendingQuestion != nil)
+        let liveRow: String?
+        if let moment = codingLoop.liveMoment {
+            liveRow = LoopLiveTurnCopy.statusLine(
+                isWorker: moment.isWorker,
+                text: Self.loopVisibleText(codingLoop.liveText),
+                approvalPending: approval)
+        } else {
+            liveRow = nil
+        }
+        guard let line = LoopChatStatusCopy.line(
+            phase: codingLoop.phase,
+            icon: codingLoop.iconStatus,
+            liveRow: liveRow) else { return }
+        if viewModel.statusLine != line {
+            viewModel.statusLine = line
+        }
+    }
+
     private var loopProjectRoot: URL? {
         viewModel.conversation.worktreeRootURL
             ?? viewModel.conversation.projectRoot
@@ -1321,7 +1379,7 @@ struct ChatView: View {
             }
             let trimmed = outgoing.trimmingCharacters(in: .whitespacesAndNewlines)
             if codingLoop.phase == .running || codingLoop.hasLiveTurn {
-                viewModel.statusLine = "Coding loop is working."
+                syncLoopBanner()
                 isSending = false
                 return
             }
@@ -1560,13 +1618,57 @@ private struct PlanApprovalCardMount: View {
 
 // MARK: - Coding loop card
 
+/// Chat banner. A live Blocked or waiting row wins over "working".
+enum LoopChatStatusCopy {
+    static let working = "Coding loop is working."
+    static let blocked = "Coding loop is blocked."
+    static let waitingForApproval = "Coding loop is waiting for approval."
+    static let ready = "Coding loop ready. The next message is the task."
+    static let parked = "Coding loop has unfinished tasks. Send continue, or send a new problem."
+
+    static func line(phase: CodingLoopPhase, icon: LoopIconStatus, liveRow: String?) -> String? {
+        if liveRow == "Blocked" { return blocked }
+        if liveRow == LoopLiveTurnCopy.waitingForApproval { return waitingForApproval }
+        switch phase {
+        case .running:
+            return working
+        case .awaitingTask:
+            if icon == .blocked { return blocked }
+            return ready
+        case .awaitingConfirmation:
+            return parked
+        case .idle, .stopped:
+            return nil
+        }
+    }
+}
+
+/// Corner label. "Loop on · blocked" only when the loaded handoff has a blocked task.
+enum LoopCardStatusCopy {
+    static func icon(proposed: LoopIconStatus, blockedCount: Int, hasOpenWork: Bool) -> LoopIconStatus {
+        if proposed == .blocked && blockedCount == 0 {
+            return hasOpenWork ? .running : .idle
+        }
+        return proposed
+    }
+}
+
 private struct LoopProgressCard: View {
     let projectRoot: URL?
     let status: LoopIconStatus
     @State private var document: HandoffDocument?
 
+    private var displayedStatus: LoopIconStatus {
+        LoopCardStatusCopy.icon(
+            proposed: status,
+            blockedCount: document?.blockedCount ?? 0,
+            hasOpenWork: document?.tasks.contains {
+                $0.status == .inProgress || $0.status == .open
+            } ?? false)
+    }
+
     private var statusLabel: String {
-        switch status {
+        switch displayedStatus {
         case .off: return "Loop off"
         case .idle: return "Loop on · idle"
         case .running: return "Loop on · running"
@@ -1603,6 +1705,9 @@ private struct LoopProgressCard: View {
                 reload()
                 try? await Task.sleep(nanoseconds: 400_000_000)
             }
+        }
+        .onChange(of: status) { _, _ in
+            reload()
         }
     }
 
@@ -1696,6 +1801,7 @@ private final class CodingLoopHost: ObservableObject {
     private var loop: ProductCodingLoop?
     @Published private(set) var armedFolder: URL?
     private let liveBox = LoopLiveBox()
+    private let blockedPing = LoopIconPing()
     private let modelBox = ComposerModelBox()
 
     var isArmed: Bool { loop != nil }
@@ -1791,6 +1897,8 @@ private final class CodingLoopHost: ObservableObject {
                 planner: planner,
                 verifier: ShellLoopVerifier(),
                 modelName: name)
+            let ping = blockedPing
+            await created.setBlockedRefresh { ping.ping() }
             loop = created
             try await created.setup()
             phase = await created.phase
@@ -1820,17 +1928,29 @@ private final class CodingLoopHost: ObservableObject {
 
     func submit(_ problem: String) async {
         phase = .running
-        await refreshIconStatus()
+        // Do not read the loop icon yet. The previous handoff can still be blocked
+        // while this run's task is only in_progress.
+        if mode.enabled {
+            iconStatus = .running
+        }
         try? await loop?.submit(problem: problem)
-        phase = await loop?.phase ?? .idle
         await refreshIconStatus()
+        phase = await loop?.phase ?? .idle
     }
 
     func confirm() async {
         phase = .running
-        await refreshIconStatus()
+        if mode.enabled {
+            iconStatus = .running
+        }
         try? await loop?.confirmParked()
+        await refreshIconStatus()
         phase = await loop?.phase ?? .idle
+    }
+
+    /// The loop persisted a block. Refresh once the actor can report the new icon.
+    func refreshIconIfBlockedPing() async {
+        guard blockedPing.take() else { return }
         await refreshIconStatus()
     }
 
@@ -1977,6 +2097,27 @@ private enum LoopTranscriptMoment: Equatable, Sendable {
 
 enum LoopLiveTurnCopy {
     static let waitingForApproval = "waiting-for-approval"
+    static let visibleLineCap = 12
+    static let visibleCharCap = 800
+
+    /// Tail shown on the mid-chat card. Settled replies stay on `drainSettled`.
+    static func visibleLiveText(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var lines = trimmed.components(separatedBy: "\n")
+        var truncated = false
+        if lines.count > visibleLineCap {
+            lines = Array(lines.suffix(visibleLineCap))
+            truncated = true
+        }
+        var body = lines.joined(separator: "\n")
+        if body.count > visibleCharCap {
+            body = String(body.suffix(visibleCharCap))
+            truncated = true
+        }
+        guard truncated else { return body }
+        return "…" + body
+    }
 
     static func approvalPending(shell: Bool, patch: Bool, plan: Bool, question: Bool) -> Bool {
         shell || patch || plan || question
@@ -2009,6 +2150,25 @@ private final class ComposerModelBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return id
+    }
+}
+
+private final class LoopIconPing: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flagged = false
+
+    func ping() {
+        lock.lock()
+        flagged = true
+        lock.unlock()
+    }
+
+    func take() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = flagged
+        flagged = false
+        return value
     }
 }
 
@@ -2120,10 +2280,12 @@ private struct LoopLiveTurnRow: View {
                         .foregroundStyle(Theme.Palette.secondary)
                 }
                 if !text.isEmpty {
-                    Text(text)
+                    Text(LoopLiveTurnCopy.visibleLiveText(text))
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.Palette.primary)
                         .textSelection(.enabled)
+                        .lineLimit(LoopLiveTurnCopy.visibleLineCap)
+                        .truncationMode(.head)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

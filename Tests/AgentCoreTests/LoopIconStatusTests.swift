@@ -86,8 +86,13 @@ final class LoopIconStatusTests: XCTestCase {
         let rotated = await loop.workerRotated
         let onStatus = await loop.iconStatus(mode: on)
         let offStatus = await loop.iconStatus(mode: off)
+        let file = HandoffDocument.parse(
+            try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
         XCTAssertEqual(phase, .running)
         XCTAssertEqual(statuses, [.blocked, .inProgress])
+        XCTAssertEqual(file.tasks.map(\.status), [.blocked, .inProgress])
+        XCTAssertEqual(file.blockedCount, 1)
+        XCTAssertEqual(file.statusLine, ProductCodingLoop.blockedStatusLine)
         XCTAssertFalse(rotated)
         XCTAssertEqual(onStatus, .running)
         XCTAssertEqual(offStatus, .off)
@@ -97,9 +102,11 @@ final class LoopIconStatusTests: XCTestCase {
         let afterPhase = await loop.phase
         let afterOn = await loop.iconStatus(mode: on)
         let afterOff = await loop.iconStatus(mode: off)
+        let settledLine = await loop.handoff().statusLine
         XCTAssertEqual(afterPhase, .awaitingTask)
         XCTAssertEqual(afterOn, .blocked)
         XCTAssertEqual(afterOff, .off)
+        XCTAssertEqual(settledLine, ProductCodingLoop.blockedStatusLine)
     }
 
     func testBlockedBeatsRotatedAndALaterTaskDoesNotClearIt() async throws {
@@ -129,9 +136,11 @@ final class LoopIconStatusTests: XCTestCase {
         let offStatus = await loop.iconStatus(mode: LoopSessionMode())
         XCTAssertTrue(rotated)
         XCTAssertEqual(statuses, [.done, .blocked])
+        let settledLine = await loop.handoff().statusLine
         XCTAssertEqual(phase, .awaitingTask)
         XCTAssertEqual(onStatus, .blocked)
         XCTAssertEqual(offStatus, .off)
+        XCTAssertEqual(settledLine, ProductCodingLoop.blockedStatusLine)
     }
 
     func testFiftyPercentRunIsRotatedUntilTheNextSubmitStarts() async throws {
@@ -279,8 +288,50 @@ final class LoopIconStatusTests: XCTestCase {
         try await blockedLoop.setup()
         let blockedPhase = await blockedLoop.phase
         let blockedStatus = await blockedLoop.iconStatus(mode: on)
+        let blockedLine = await blockedLoop.handoff().statusLine
         XCTAssertEqual(blockedPhase, .awaitingTask)
         XCTAssertEqual(blockedStatus, .blocked)
+        XCTAssertEqual(blockedLine, ProductCodingLoop.blockedStatusLine)
+    }
+
+    func testNewRunStaysRunningWhileTheReplacementTaskIsOnlyInProgress() async throws {
+        let on = modeOn()
+        let root = try tempRoot()
+        let paths = try LoopStore.ensure(projectRoot: root)
+        let old = HandoffDocument(
+            statusLine: "blocked",
+            findingsPointer: "old",
+            tasks: [LoopTask(id: "OLD", severity: "high", path: root.path, goal: "stuck", status: .blocked)])
+        try LoopStore.writeHandoff(paths: paths, text: old.render())
+        let gate = StepGate()
+        let driver = ScriptedLoopDriver { session, prompt in
+            guard prompt.contains("Task ") else { return }
+            gate.pause(step: 1)
+            session.emit(.text("LOOP-TASK-DONE\n"))
+            session.emit(.finished)
+        }
+        let loop = try makeLoop(
+            root: root,
+            tasks: [LoopTask(id: "T1", severity: "high", path: root.path, goal: "ship the parser", status: .open)],
+            driver: driver,
+            verifier: FixedVerifier(codes: [0]))
+        try await loop.setup()
+        let before = await loop.iconStatus(mode: on)
+        XCTAssertEqual(before, .blocked)
+
+        async let submit: Void = loop.submit(problem: "ship the parser")
+        await gate.wait(step: 1)
+        let phase = await loop.phase
+        let icon = await loop.iconStatus(mode: on)
+        let file = HandoffDocument.parse(
+            try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
+        XCTAssertEqual(phase, .running)
+        XCTAssertEqual(icon, .running)
+        XCTAssertEqual(file.blockedCount, 0)
+        XCTAssertEqual(file.tasks.map(\.status), [.inProgress])
+        XCTAssertEqual(file.tasks.first?.goal, "ship the parser")
+        gate.resume(step: 1)
+        try await submit
     }
 
     func testNonMeterRespawnDoesNotRotate() async throws {
@@ -379,10 +430,12 @@ final class LoopIconStatusTests: XCTestCase {
         let statuses = await loop.handoff().tasks.map(\.status)
         let onStatus = await loop.iconStatus(mode: on)
         let offStatus = await loop.iconStatus(mode: LoopSessionMode())
+        let settledLine = await loop.handoff().statusLine
         XCTAssertTrue(orchestratorRotated)
         XCTAssertEqual(statuses, [.blocked])
         XCTAssertEqual(onStatus, .blocked)
         XCTAssertEqual(offStatus, .off)
+        XCTAssertEqual(settledLine, ProductCodingLoop.blockedStatusLine)
     }
 
     func testOrchestratorContextAtFortyNineStaysIdle() async throws {

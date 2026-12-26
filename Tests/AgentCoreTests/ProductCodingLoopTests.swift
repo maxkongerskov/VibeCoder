@@ -294,6 +294,8 @@ final class ProductCodingLoopTests: XCTestCase {
             try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
         XCTAssertEqual(doc.tasks.first?.status, .blocked)
         XCTAssertEqual(doc.tasks.first?.failureCount, 3)
+        XCTAssertEqual(doc.blockedCount, 1)
+        XCTAssertEqual(doc.statusLine, ProductCodingLoop.blockedStatusLine)
         XCTAssertEqual(doc.completedCount, 0)
         XCTAssertEqual(doc.totalCount, 1)
         let master = try String(contentsOf: root.appendingPathComponent(".loop/findings.md"), encoding: .utf8)
@@ -317,6 +319,8 @@ final class ProductCodingLoopTests: XCTestCase {
             try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
         XCTAssertEqual(doc.tasks.first?.status, .blocked)
         XCTAssertEqual(doc.tasks.first?.failureCount, 0)
+        XCTAssertEqual(doc.blockedCount, 1)
+        XCTAssertEqual(doc.statusLine, ProductCodingLoop.blockedStatusLine)
         XCTAssertNil(ProjectVerifyCommand.discover(projectRoot: root))
     }
 
@@ -339,8 +343,47 @@ final class ProductCodingLoopTests: XCTestCase {
             try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
         XCTAssertEqual(doc.tasks.first?.status, .blocked)
         XCTAssertEqual(doc.tasks.first?.respawnCount, 3)
+        XCTAssertEqual(doc.blockedCount, 1)
+        XCTAssertEqual(doc.statusLine, ProductCodingLoop.blockedStatusLine)
         XCTAssertEqual(verifier.calls, 0)
         XCTAssertEqual(driver.spawned.count, 3)
+    }
+
+    func testBlockedWorkerResultPersistsBeforeTheHostIsTold() async throws {
+        let root = try tempRoot()
+        let tasks = [LoopTask(id: "T1", severity: "high", path: root.path, goal: "fix", status: .open)]
+        let driver = ScriptedLoopDriver { session, _ in
+            session.emit(.text("BLOCKED no network egress\n"))
+            session.emit(.finished)
+        }
+        let loop = try ProductCodingLoop(
+            projectRoot: root,
+            driver: driver,
+            planner: planner(tasks),
+            verifier: FixedVerifier(codes: [0]),
+            modelName: "TestModel")
+        let hits = HitCounter()
+        await loop.setBlockedRefresh {
+            let handoff = (try? String(
+                contentsOf: root.appendingPathComponent(".loop/handoff.md"),
+                encoding: .utf8)) ?? ""
+            let doc = HandoffDocument.parse(handoff)
+            if doc.blockedCount == 1, doc.tasks.first?.status == .blocked {
+                hits.increment()
+            }
+        }
+        try await loop.setup()
+        try await loop.submit(problem: "fix")
+        let doc = HandoffDocument.parse(
+            try String(contentsOf: root.appendingPathComponent(".loop/handoff.md"), encoding: .utf8))
+        XCTAssertEqual(hits.value, 1)
+        XCTAssertEqual(doc.blockedCount, 1)
+        XCTAssertEqual(doc.tasks.first?.status, .blocked)
+        XCTAssertEqual(doc.statusLine, ProductCodingLoop.blockedStatusLine)
+        var on = LoopSessionMode()
+        on.toggle()
+        let icon = await loop.iconStatus(mode: on)
+        XCTAssertEqual(icon, .blocked)
     }
 
     func testSessionAppendDoesNotTouchMasterUntilRotate() throws {
@@ -391,6 +434,248 @@ final class ProductCodingLoopTests: XCTestCase {
         XCTAssertFalse(outcome.missingCommand)
     }
 
+    func testSubmitRotatesSessionFilesAndResetsTheLivePointer() async throws {
+        let root = try tempRoot()
+        let paths = try LoopStore.ensure(projectRoot: root)
+        let essay = "BLOCKED SpaceX TSLA essay stays archived\n"
+        let sessionPoison = "BLOCKED TSLA session file\n"
+        try essay.write(to: paths.findings, atomically: true, encoding: .utf8)
+        try LoopStore.appendSession(paths: paths, id: "sc-009", text: sessionPoison)
+        let poisoned = HandoffDocument(
+            statusLine: "old",
+            findingsPointer: "read from the start BLOCKED SpaceX TSLA essay",
+            tasks: [])
+        try LoopStore.writeHandoff(paths: paths, text: poisoned.render())
+        let archived = essay + sessionPoison
+        XCTAssertEqual(ProductCodingLoop.nextFindingsLine(after: archived), 3)
+        let atPrompt = OrderBox()
+        let driver = ScriptedLoopDriver { session, prompt in
+            guard prompt.contains("Task ") else { return }
+            let live = FileManager.default.fileExists(atPath: paths.sessionFile(id: "sc-009").path)
+            atPrompt.add(live ? "live" : "archived")
+            atPrompt.add(prompt)
+            session.emit(.text("LOOP-TASK-DONE\n"))
+            session.emit(.finished)
+        }
+        let task = LoopTask(id: "T1", severity: "high", path: root.path, goal: "add a parser", status: .open)
+        let loop = try ProductCodingLoop(
+            projectRoot: root,
+            driver: driver,
+            planner: planner([task]),
+            verifier: FixedVerifier(codes: [0]),
+            modelName: "TestModel")
+        try await loop.setup()
+        try await loop.submit(problem: "add a parser")
+        XCTAssertEqual(atPrompt.values.first, "archived")
+        let prompt = try XCTUnwrap(atPrompt.values.dropFirst().first)
+        XCTAssertFalse(prompt.contains("SpaceX"))
+        XCTAssertFalse(prompt.contains("TSLA"))
+        XCTAssertFalse(prompt.contains("BLOCKED"))
+        XCTAssertFalse(prompt.contains("Read it from the start"))
+        XCTAssertTrue(prompt.contains("Read it from line 3"))
+        XCTAssertTrue(prompt.contains("Do not treat earlier lines as this problem"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.sessionFile(id: "sc-009").path))
+        let master = try LoopStore.read(paths.findings)
+        XCTAssertTrue(master.contains("BLOCKED SpaceX TSLA essay stays archived"))
+        XCTAssertTrue(master.contains("BLOCKED TSLA session file"))
+        let doc = await loop.handoff()
+        XCTAssertFalse(doc.findingsPointer.contains("SpaceX"))
+        XCTAssertFalse(doc.findingsPointer.contains("TSLA"))
+        XCTAssertFalse(doc.findingsPointer.contains("BLOCKED"))
+        XCTAssertFalse(doc.findingsPointer.contains("Read it from the start"))
+        XCTAssertTrue(doc.findingsPointer.contains("Read it from line 3"))
+        XCTAssertTrue(doc.findingsPointer.contains("Do not treat earlier lines as this problem"))
+        XCTAssertEqual(doc.tasks.map(\.status), [.done])
+    }
+
+    func testGreetingFallbackDoesNotDriveTheWorker() async throws {
+        let fallback = HandoffDocument.tasks(
+            fromPlannerOutput: "sure thing",
+            fallbackProblem: "hey",
+            fallbackPath: "/tmp/project")
+        XCTAssertEqual(fallback.map(\.id), ["T1"])
+        XCTAssertEqual(fallback.map(\.goal), ["hey"])
+        XCTAssertTrue(ProductCodingLoop.isGreetingFallback(fallback))
+        let coded = HandoffDocument.tasks(
+            fromPlannerOutput: "TASK T1 | high | /tmp/project | fix the login",
+            fallbackProblem: "hey",
+            fallbackPath: "/tmp/project")
+        XCTAssertFalse(ProductCodingLoop.isGreetingFallback(coded))
+        XCTAssertFalse(ProductCodingLoop.isGreetingFallback([
+            LoopTask(id: "T2", severity: "high", path: "/tmp", goal: "hey", status: .open),
+        ]))
+
+        let greetings = [
+            "hey", "Hi", "hello", "hiya", "bro", "thanks", "yo",
+            "Hey bro", "thanks!", "good morning", "thank you", "yo bro",
+        ]
+        for greeting in greetings {
+            XCTAssertTrue(ProductCodingLoop.isTrivialGreetingGoal(greeting), greeting)
+            let root = try tempRoot()
+            let sent = HitCounter()
+            let driver = ScriptedLoopDriver { session, prompt in
+                if prompt.contains("ultracode") || prompt.contains("Task ") {
+                    sent.increment()
+                }
+                session.emit(.finished)
+            }
+            let task = LoopTask(id: "T1", severity: "high", path: root.path, goal: greeting, status: .open)
+            let loop = try ProductCodingLoop(
+                projectRoot: root,
+                driver: driver,
+                planner: planner([task]),
+                verifier: FixedVerifier(codes: [0]),
+                modelName: "TestModel")
+            try await loop.setup()
+            let spawned = driver.spawned.count
+            try await loop.submit(problem: greeting)
+            XCTAssertEqual(sent.value, 0, greeting)
+            XCTAssertEqual(driver.spawned.count, spawned, greeting)
+            let doc = await loop.handoff()
+            XCTAssertEqual(doc.statusLine, ProductCodingLoop.needsRealProblemStatus, greeting)
+            XCTAssertTrue(doc.statusLine.contains("awaiting a task"), greeting)
+            XCTAssertTrue(doc.statusLine.contains("Code mode needs a real problem"), greeting)
+            XCTAssertFalse(doc.tasks.contains { $0.status == .open || $0.status == .inProgress }, greeting)
+            let phase = await loop.phase
+            XCTAssertEqual(phase, .awaitingTask, greeting)
+            let prompts = await loop.promptsSent()
+            XCTAssertFalse(prompts.contains { $0.contains("ultracode") }, greeting)
+        }
+    }
+
+    func testRealSingleTaskStillDrivesTheWorker() async throws {
+        let goals = ["hey, fix the login", "hello world", "add a test", "ship the parser"]
+        for goal in goals {
+            XCTAssertFalse(ProductCodingLoop.isTrivialGreetingGoal(goal), goal)
+            let root = try tempRoot()
+            let sent = HitCounter()
+            let driver = ScriptedLoopDriver { session, prompt in
+                if prompt.contains("ultracode") {
+                    sent.increment()
+                }
+                session.emit(.text("LOOP-TASK-DONE\n"))
+                session.emit(.finished)
+            }
+            let task = LoopTask(id: "T1", severity: "high", path: root.path, goal: goal, status: .open)
+            let loop = try ProductCodingLoop(
+                projectRoot: root,
+                driver: driver,
+                planner: planner([task]),
+                verifier: FixedVerifier(codes: [0]),
+                modelName: "TestModel")
+            try await loop.setup()
+            try await loop.submit(problem: goal)
+            XCTAssertEqual(sent.value, 1, goal)
+            let doc = await loop.handoff()
+            XCTAssertEqual(doc.tasks.map(\.id), ["T1"], goal)
+            XCTAssertEqual(doc.tasks.map(\.status), [.done], goal)
+        }
+    }
+
+    func testConfirmParkedDrivesWithoutArchivingAndSubmitReplaces() async throws {
+        let confirmRoot = try tempRoot()
+        let confirmPaths = try LoopStore.ensure(projectRoot: confirmRoot)
+        try LoopStore.appendSession(paths: confirmPaths, id: "sc-009", text: "BLOCKED TSLA session file\n")
+        let parked = HandoffDocument(
+            statusLine: "old",
+            findingsPointer: "read from the start BLOCKED SpaceX TSLA essay",
+            tasks: [LoopTask(id: "OLD", severity: "high", path: confirmRoot.path, goal: "old work", status: .open)])
+        try LoopStore.writeHandoff(paths: confirmPaths, text: parked.render())
+        let atPrompt = OrderBox()
+        let confirmDriver = ScriptedLoopDriver { session, prompt in
+            guard prompt.contains("Task ") else { return }
+            let live = FileManager.default.fileExists(atPath: confirmPaths.sessionFile(id: "sc-009").path)
+            atPrompt.add(live ? "live" : "archived")
+            atPrompt.add(prompt)
+            session.emit(.text("LOOP-TASK-DONE\n"))
+            session.emit(.finished)
+        }
+        let confirmLoop = try ProductCodingLoop(
+            projectRoot: confirmRoot,
+            driver: confirmDriver,
+            planner: planner([]),
+            verifier: FixedVerifier(codes: [0]),
+            modelName: "TestModel")
+        try await confirmLoop.setup()
+        let confirmPhase = await confirmLoop.phase
+        XCTAssertEqual(confirmPhase, .awaitingConfirmation)
+        try await confirmLoop.confirmParked()
+        XCTAssertEqual(atPrompt.values.first, "live")
+        let confirmPrompt = try XCTUnwrap(atPrompt.values.dropFirst().first)
+        XCTAssertTrue(confirmPrompt.contains("Task OLD"))
+        XCTAssertTrue(confirmPrompt.contains("BLOCKED SpaceX TSLA essay"))
+        let confirmed = await confirmLoop.handoff()
+        XCTAssertEqual(confirmed.tasks.map(\.id), ["OLD"])
+        XCTAssertEqual(confirmed.tasks.map(\.status), [.done])
+
+        let replaceRoot = try tempRoot()
+        let replacePaths = try LoopStore.ensure(projectRoot: replaceRoot)
+        let waiting = HandoffDocument(
+            statusLine: "old",
+            findingsPointer: "read findings",
+            tasks: [LoopTask(id: "OLD", severity: "high", path: replaceRoot.path, goal: "old work", status: .open)])
+        try LoopStore.writeHandoff(paths: replacePaths, text: waiting.render())
+        let seen = OrderBox()
+        let replaceDriver = ScriptedLoopDriver { session, prompt in
+            guard prompt.contains("Task ") else { return }
+            seen.add(prompt.contains("Task OLD") ? "OLD" : "NEW")
+            session.emit(.text("LOOP-TASK-DONE\n"))
+            session.emit(.finished)
+        }
+        let replacement = LoopTask(id: "T9", severity: "high", path: replaceRoot.path, goal: "ship the parser", status: .open)
+        let replaceLoop = try ProductCodingLoop(
+            projectRoot: replaceRoot,
+            driver: replaceDriver,
+            planner: planner([replacement]),
+            verifier: FixedVerifier(codes: [0]),
+            modelName: "TestModel")
+        try await replaceLoop.setup()
+        try await replaceLoop.submit(problem: "ship the parser")
+        XCTAssertEqual(seen.values, ["NEW"])
+        let replaced = await replaceLoop.handoff()
+        XCTAssertEqual(replaced.tasks.map(\.id), ["T9"])
+        XCTAssertEqual(replaced.tasks.map(\.status), [.done])
+
+        let greetRoot = try tempRoot()
+        let greetPaths = try LoopStore.ensure(projectRoot: greetRoot)
+        try "BLOCKED SpaceX TSLA essay stays archived\n".write(to: greetPaths.findings, atomically: true, encoding: .utf8)
+        try LoopStore.appendSession(paths: greetPaths, id: "sc-009", text: "BLOCKED TSLA session file\n")
+        let greetParked = HandoffDocument(
+            statusLine: "old",
+            findingsPointer: "read from the start BLOCKED SpaceX TSLA essay",
+            tasks: [LoopTask(id: "OLD", severity: "high", path: greetRoot.path, goal: "old work", status: .open)])
+        try LoopStore.writeHandoff(paths: greetPaths, text: greetParked.render())
+        let greetSent = HitCounter()
+        let greetDriver = ScriptedLoopDriver { session, prompt in
+            if prompt.contains("Task ") {
+                greetSent.increment()
+                session.emit(.text("LOOP-TASK-DONE\n"))
+            }
+            session.emit(.finished)
+        }
+        let greeting = LoopTask(id: "T1", severity: "high", path: greetRoot.path, goal: "Hey bro", status: .open)
+        let greetLoop = try ProductCodingLoop(
+            projectRoot: greetRoot,
+            driver: greetDriver,
+            planner: planner([greeting]),
+            verifier: FixedVerifier(codes: [0]),
+            modelName: "TestModel")
+        try await greetLoop.setup()
+        try await greetLoop.submit(problem: "Hey bro")
+        XCTAssertEqual(greetSent.value, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: greetPaths.sessionFile(id: "sc-009").path))
+        let greeted = await greetLoop.handoff()
+        XCTAssertEqual(greeted.statusLine, ProductCodingLoop.needsRealProblemStatus)
+        XCTAssertTrue(greeted.tasks.isEmpty)
+        XCTAssertFalse(greeted.findingsPointer.contains("SpaceX"))
+        XCTAssertFalse(greeted.findingsPointer.contains("TSLA"))
+        XCTAssertFalse(greeted.findingsPointer.contains("BLOCKED"))
+        XCTAssertTrue(greeted.findingsPointer.contains("Do not treat earlier lines as this problem"))
+        let master = try LoopStore.read(greetPaths.findings)
+        XCTAssertTrue(master.contains("BLOCKED SpaceX TSLA essay stays archived"))
+        XCTAssertTrue(master.contains("BLOCKED TSLA session file"))
+    }
+
     func testLoopSourcesDoNotLaunchATerminal() throws {
         let source = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -405,6 +690,23 @@ final class ProductCodingLoopTests: XCTestCase {
             XCTAssertFalse(text.contains("Terminal.app"), name)
             XCTAssertFalse(text.contains("tail -"), name)
         }
+    }
+}
+
+private final class HitCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func increment() {
+        lock.lock()
+        storage += 1
+        lock.unlock()
     }
 }
 
