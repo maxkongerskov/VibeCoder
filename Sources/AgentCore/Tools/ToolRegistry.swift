@@ -228,10 +228,15 @@ public actor ToolRegistry {
         // Runs after permission/hooks so denied tools leave no checkpoint noise.
         if meta.permission == .mutates
             || CheckpointStore.snapshotToolNames.contains(name) {
-            await CheckpointStore.shared.snapshotBeforeMutation(
+            let status = await CheckpointStore.shared.snapshotBeforeMutation(
                 toolName: name,
                 arguments: effectiveArgs,
                 context: context)
+            if let status, !status.primaryWritten {
+                return ToolResult(
+                    content: "Checkpoint persistence failed before mutation: \(status.error ?? "unknown error"). No changes were made.",
+                    isError: true)
+            }
         }
         lastCallSignatureByConversation[context.conversationID] = callSig
         let result: ToolResult

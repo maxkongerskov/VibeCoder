@@ -150,6 +150,12 @@ public actor AgentLoop {
         /// The composer execution mode still gates each call.
         public var loopTurnRole: LoopTurnRole
 
+        /// Optional host callback invoked at each safe boundary (iteration
+        /// start, after all prior tool results have been appended) with the
+        /// current conversation snapshot. Hosts persist this boundary so a
+        /// later `resume(conversation:)` can continue without repeating work.
+        public var safePointHandler: (@Sendable (Conversation, Int) async -> Void)?
+
         public init(maxIterations: Int = 30, stallWindow: Int = 3,
                     verifyEdits: Bool = true,
                     safeMode: SafeModeConfig? = nil,
@@ -176,7 +182,8 @@ public actor AgentLoop {
                     goalSeedLastFingerprint: String? = nil,
                     goalSeedConsecutiveStallCount: Int = 0,
                     executionMode: ExecutionMode? = nil,
-                    loopTurnRole: LoopTurnRole = .userFacing) {
+                    loopTurnRole: LoopTurnRole = .userFacing,
+                    safePointHandler: (@Sendable (Conversation, Int) async -> Void)? = nil) {
             self.maxIterations = maxIterations
             self.stallWindow = stallWindow
             self.verifyEdits = verifyEdits
@@ -206,6 +213,7 @@ public actor AgentLoop {
             self.goalSeedConsecutiveStallCount = goalSeedConsecutiveStallCount
             self.executionMode = executionMode
             self.loopTurnRole = loopTurnRole
+            self.safePointHandler = safePointHandler
         }
     }
 
@@ -251,6 +259,44 @@ public actor AgentLoop {
         userMessageId: UUID? = nil,
         events: @escaping @Sendable (LoopEvent) async -> Void
     ) async throws -> Conversation {
+        try await drive(
+            userMessage: userMessage,
+            conversation: conversation,
+            sampling: sampling,
+            images: images,
+            userMessageId: userMessageId,
+            events: events)
+    }
+
+    /// Resume an interrupted turn from a safe-boundary conversation snapshot.
+    /// The snapshot must already end at a stable boundary (user message or
+    /// closed tool results); no new user message is appended and no completed
+    /// tool is repeated. Hosts obtain snapshots from `safePointHandler`.
+    public func resume(
+        conversation: Conversation,
+        sampling: SamplingParams? = nil,
+        events: @escaping @Sendable (LoopEvent) async -> Void
+    ) async throws -> Conversation {
+        guard !conversation.messages.isEmpty else {
+            throw AgentLoopError.emptyResumeConversation
+        }
+        return try await drive(
+            userMessage: nil,
+            conversation: conversation,
+            sampling: sampling,
+            images: [],
+            userMessageId: nil,
+            events: events)
+    }
+
+    private func drive(
+        userMessage: String?,
+        conversation: Conversation,
+        sampling: SamplingParams? = nil,
+        images: [ChatImagePayload] = [],
+        userMessageId: UUID? = nil,
+        events: @escaping @Sendable (LoopEvent) async -> Void
+    ) async throws -> Conversation {
         // Pick sampling params: caller override → model-class preset → .coder fallback.
         let sampling = sampling ?? SamplingParams.preset(forParameterCountB: model.parameterCountB ?? 0)
 
@@ -293,22 +339,26 @@ public actor AgentLoop {
         var stopContinuationCount = 0
         /// Natural no-tool finish already ran `stopDetailed` — skip trailing `stop`.
         var stopHookAlreadyFired = false
-        let userMsg = ChatMessage(
-            id: userMessageId ?? UUID(),
-            role: .user,
-            content: userMessage,
-            images: images)
-        convo.messages.append(userMsg)
-        // Surface the user message to listeners immediately. Without
-        // this the chat UI shows nothing for the user's turn until the
-        // entire agent loop returns — a 10-60s gap where the user is
-        // staring at a streaming assistant bubble with no echo of what
-        // they just sent. Using the same `userMsg` value both here and
-        // in `convo.messages` means SwiftUI's id-keyed ForEach won't
-        // re-mount the bubble when `finalConvo` is applied at the end.
-        // (Chat UI may already have shown this id optimistically before
-        // orchestrator planning; consumers should de-dupe by id.)
-        await events(.userMessage(userMsg))
+        let userMsg: ChatMessage
+        if let userMessage {
+            let created = ChatMessage(
+                id: userMessageId ?? UUID(),
+                role: .user,
+                content: userMessage,
+                images: images)
+            convo.messages.append(created)
+            userMsg = created
+            // Surface the user message to listeners immediately. Without
+            // this the chat UI shows nothing for the user's turn until the
+            // entire agent loop returns — a 10-60s gap where the user is
+            // staring at a streaming assistant bubble with no echo of what
+            // they just sent. Using the same `userMsg` value both here and
+            // in `convo.messages` means SwiftUI's id-keyed ForEach won't
+            // re-mount the bubble when `finalConvo` is applied at the end.
+            await events(.userMessage(userMsg))
+        } else {
+            userMsg = convo.messages.last(where: { $0.role == .user }) ?? ChatMessage(role: .user, content: "")
+        }
 
         // Index of the first message of THIS turn — the edit-verification
         // gate only looks at what changed after this point.
@@ -549,6 +599,9 @@ public actor AgentLoop {
             }
             iteration += 1
             reflectionNudgedThisIteration = false
+            if let safePoint = config.safePointHandler {
+                await safePoint(convo, iteration)
+            }
             await events(.iterationStarted(iteration: iteration))
 
             // Mid-turn user interjections (Grok interjection buffer).
@@ -2383,6 +2436,15 @@ public actor AgentLoop {
             return iterationCapStopReason(maxIterations)
         }
         return trimmed
+    }
+}
+
+public enum AgentLoopError: Error, LocalizedError {
+    case emptyResumeConversation
+    public var errorDescription: String? {
+        switch self {
+        case .emptyResumeConversation: return "Cannot resume an empty conversation"
+        }
     }
 }
 

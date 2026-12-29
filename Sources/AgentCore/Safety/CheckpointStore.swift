@@ -82,6 +82,19 @@ public struct CheckpointRestoreFailure: Sendable, Equatable {
     }
 }
 
+/// Persistence outcome recorded for one turn checkpoint while it is active.
+public struct CheckpointPersistenceStatus: Sendable, Equatable {
+    public var primaryWritten: Bool
+    public var mirrorWritten: Bool?
+    public var error: String?
+
+    public init(primaryWritten: Bool, mirrorWritten: Bool? = nil, error: String? = nil) {
+        self.primaryWritten = primaryWritten
+        self.mirrorWritten = mirrorWritten
+        self.error = error
+    }
+}
+
 /// Result of restoring a turn checkpoint to disk.
 public struct CheckpointRestoreReport: Sendable, Equatable {
     public var turnID: UUID?
@@ -160,6 +173,8 @@ public actor CheckpointStore {
     private var turnOrder: [UUID: [UUID]] = [:]
     /// Optional project mirror roots per conversation
     private var projectMirrorRoot: [UUID: URL] = [:]
+    /// turnID → latest persistence outcome
+    private var persistenceByTurn: [UUID: CheckpointPersistenceStatus] = [:]
 
     public init(rootDirectory: URL? = nil) {
         if let rootDirectory {
@@ -193,6 +208,7 @@ public actor CheckpointStore {
             for old in drop {
                 turns.removeValue(forKey: old)
                 snapshotted.removeValue(forKey: old)
+                persistenceByTurn.removeValue(forKey: old)
                 try? FileManager.default.removeItem(at: turnFileURL(conversationID: conversationID, turnID: old))
             }
             order = Array(order.suffix(40))
@@ -225,16 +241,22 @@ public actor CheckpointStore {
         return loadTurnFromDisk(conversationID: conversationID, turnID: id)
     }
 
+    /// Latest primary/mirror persistence outcome for a turn (nil if unknown).
+    public func persistenceStatus(turnID: UUID) -> CheckpointPersistenceStatus? {
+        persistenceByTurn[turnID]
+    }
+
     // MARK: Snapshot
 
     /// Snapshot paths targeted by a mutating tool **before** it writes.
     /// Idempotent per path within a turn (first pre-state wins).
+    @discardableResult
     public func snapshotBeforeMutation(
         toolName: String,
         arguments: ToolArguments,
         context: ToolContext
-    ) {
-        guard Self.snapshotToolNames.contains(toolName) else { return }
+    ) -> CheckpointPersistenceStatus? {
+        guard Self.snapshotToolNames.contains(toolName) else { return nil }
         let convoID = context.conversationID
         // Auto-open a turn if AgentLoop forgot (tests / headless).
         let turnID = activeTurnByConversation[convoID]
@@ -247,16 +269,19 @@ public actor CheckpointStore {
         for url in paths {
             snapshotPath(url, turnID: turnID, conversationID: convoID)
         }
+        return persistenceByTurn[turnID]
     }
 
     /// Snapshot a single absolute path into the active turn (first write wins).
+    @discardableResult
     public func snapshotPath(
         _ url: URL,
         conversationID: UUID
-    ) {
+    ) -> CheckpointPersistenceStatus? {
         let turnID = activeTurnByConversation[conversationID]
             ?? beginTurn(conversationID: conversationID)
         snapshotPath(url, turnID: turnID, conversationID: conversationID)
+        return persistenceByTurn[turnID]
     }
 
     private func snapshotPath(
@@ -294,7 +319,7 @@ public actor CheckpointStore {
         guard var turn = turns[turnID] else { return }
         turn.files.append(entry)
         turns[turnID] = turn
-        persist(turn)
+        _ = persist(turn)
     }
 
     // MARK: Restore
@@ -490,17 +515,43 @@ public actor CheckpointStore {
             .appendingPathComponent(turnID.uuidString + ".json")
     }
 
-    private func persist(_ turn: TurnCheckpoint) {
-        guard let data = try? JSONEncoder.iso8601Pretty.encode(turn) else { return }
+    @discardableResult
+    private func persist(_ turn: TurnCheckpoint) -> CheckpointPersistenceStatus {
+        guard let data = try? JSONEncoder.iso8601Pretty.encode(turn) else {
+            let status = CheckpointPersistenceStatus(
+                primaryWritten: false, mirrorWritten: nil, error: "Could not encode checkpoint")
+            persistenceByTurn[turn.id] = status
+            return status
+        }
         let url = turnFileURL(conversationID: turn.conversationID, turnID: turn.id)
-        try? data.write(to: url, options: .atomic)
+        var primary = true
+        var mirrorResult: Bool? = nil
+        var errors: [String] = []
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            primary = false
+            errors.append("Primary checkpoint write failed: \(error.localizedDescription)")
+        }
         if let mirror = projectMirrorRoot[turn.conversationID] {
             let mdir = mirror.appendingPathComponent(
                 turn.conversationID.uuidString, isDirectory: true)
-            try? FileManager.default.createDirectory(at: mdir, withIntermediateDirectories: true)
             let murl = mdir.appendingPathComponent(turn.id.uuidString + ".json")
-            try? data.write(to: murl, options: .atomic)
+            do {
+                try FileManager.default.createDirectory(at: mdir, withIntermediateDirectories: true)
+                try data.write(to: murl, options: .atomic)
+                mirrorResult = true
+            } catch {
+                mirrorResult = false
+                errors.append("Mirror checkpoint write failed: \(error.localizedDescription)")
+            }
         }
+        let status = CheckpointPersistenceStatus(
+            primaryWritten: primary,
+            mirrorWritten: mirrorResult,
+            error: errors.isEmpty ? nil : errors.joined(separator: "; "))
+        persistenceByTurn[turn.id] = status
+        return status
     }
 
     private func loadTurnFromDisk(conversationID: UUID, turnID: UUID) -> TurnCheckpoint? {
