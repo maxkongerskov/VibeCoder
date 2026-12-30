@@ -25,6 +25,15 @@ public struct OpenAICompatibility: Sendable, Equatable, Codable {
     public var requireAssistantAfterTool: Bool
     /// Treat a streaming response that ends without `finish_reason` as incomplete.
     public var requireFinishReason: Bool
+    /// Does the endpoint accept prompt-cache keys / cache markers?
+    public var supportsPromptCacheKey: Bool?
+    /// Prompt-cache marker syntax when explicitly required (`anthropic` / `alibaba`).
+    public var cacheFormat: String?
+    public var requireSignature: Bool?
+    public var supportsEffortUpdates: Bool?
+    public var supportsSystemUpdates: Bool?
+    /// Where media inputs go in decision requests (`assets` / `state` / `root`).
+    public var mediaInput: String?
 
     public init(
         maxTokensField: String = "max_tokens",
@@ -32,7 +41,13 @@ public struct OpenAICompatibility: Sendable, Equatable, Codable {
         reasoningField: String? = nil,
         requireReasoning: Bool = false,
         requireAssistantAfterTool: Bool = false,
-        requireFinishReason: Bool = false
+        requireFinishReason: Bool = false,
+        supportsPromptCacheKey: Bool? = nil,
+        cacheFormat: String? = nil,
+        requireSignature: Bool? = nil,
+        supportsEffortUpdates: Bool? = nil,
+        supportsSystemUpdates: Bool? = nil,
+        mediaInput: String? = nil
     ) {
         self.maxTokensField = Self.normalizedMaxTokensField(maxTokensField) ?? "max_tokens"
         self.streamUsage = streamUsage
@@ -40,6 +55,28 @@ public struct OpenAICompatibility: Sendable, Equatable, Codable {
         self.requireReasoning = requireReasoning
         self.requireAssistantAfterTool = requireAssistantAfterTool
         self.requireFinishReason = requireFinishReason
+        self.supportsPromptCacheKey = supportsPromptCacheKey
+        self.cacheFormat = Self.normalizedCacheFormat(cacheFormat)
+        self.requireSignature = requireSignature
+        self.supportsEffortUpdates = supportsEffortUpdates
+        self.supportsSystemUpdates = supportsSystemUpdates
+        self.mediaInput = Self.normalizedMediaInput(mediaInput)
+    }
+
+    public static func normalizedCacheFormat(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        switch raw {
+        case "anthropic", "alibaba": return raw
+        default: return nil
+        }
+    }
+
+    public static func normalizedMediaInput(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        switch raw {
+        case "assets", "state", "root": return raw
+        default: return nil
+        }
     }
 
     public static let `default` = OpenAICompatibility()
