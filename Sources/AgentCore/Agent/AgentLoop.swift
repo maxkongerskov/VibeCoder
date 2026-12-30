@@ -313,6 +313,10 @@ public actor AgentLoop {
         // Pick sampling params: caller override → model-class preset → .coder fallback.
         let sampling = sampling ?? SamplingParams.preset(forParameterCountB: model.parameterCountB ?? 0)
 
+        var convo = conversation
+        // Both a new turn and a resumption can follow external workspace edits.
+        // Keep pending files, but require a fresh check before claiming a pass.
+        convo.verification?.invalidateProjectChecks()
         // PB1: SessionStart on first turn of a conversation (empty history).
         // True once-per-session app wiring remains optional; deny blocks the turn.
         // Optimistic UI inserts are NOT part of `conversation` here — the
@@ -324,14 +328,14 @@ public actor AgentLoop {
             )
             if !ss.allow {
                 let reason = ss.message ?? "Denied by SessionStart hook"
+                VerificationLedger.finalizeStatus(conversation: &convo, outcome: .blocked)
                 await events(.finished(reason: reason))
                 // PC5: Stop fires even when the turn is blocked at SessionStart.
                 Self.fireStopHook(reason: reason, conversation: conversation)
-                return conversation
+                return convo
             }
         }
 
-        var convo = conversation
         // Tracks reason for PB1/PC5 Stop hook at natural end of `run`.
         // Early returns call `fireStopHook` directly so cancel/halt never skip Stop.
         var lifecycleStopReason = "finished"
@@ -458,19 +462,14 @@ public actor AgentLoop {
         var recentErrorCounts: [Int] = []
         var lastToolOutput: ToolOutputInfo?
         var pendingNudges: [String] = []
+        var retryingFinish = false
         var groundingForceCount = 0
         var editVerifyForceCount = 0
         var reflectionNudgedThisIteration = false
         var decisionAlreadyNudged = false
         var lastReflectionIteration = -1_000
-        // Throttle automatic BuildGuard after a *successful* compile.
-        // Full xcodebuild after every mutating iteration dominates wall
-        // time on local models. Always verify when we have never passed,
-        // or after a failure; after a pass, re-check every 3rd mutating
-        // batch. `.noBuildSystem` is cheap and does not throttle.
-        var lastBuildGuardFailed = false
-        var hasBuildGuardPass = false
-        var mutatingBatchesSinceBuildGuard = 0
+        // Bound automatic verification even when an approval is denied.
+        var didTryAutoCheck = false
 
         // ── Per-turn caches (computed once, reused every iteration) ────────────
         // All of these are static for the lifetime of one user turn:
@@ -874,6 +873,17 @@ public actor AgentLoop {
             // fragment and shred the JSON arguments. See InferenceBackend
             // .toolCallDelta doc comment for the full rationale.
             var assistantContent = ""
+            var displayStream = VerificationLedger.TextStream(state: convo.verification)
+            // A grounding/verification reminder can elicit the identical short
+            // answer again. Hold just its matching prefix. A new user message,
+            // tool call, changed text or reasoning must still be delivered.
+            var repeatedAnswer: String?
+            if retryingFinish, let last = convo.messages.last, last.role == .assistant,
+               last.toolCalls.isEmpty, !last.content.isEmpty, last.content.utf8.count <= 4096 {
+                repeatedAnswer = last.content
+            }
+            retryingFinish = false
+            var heldReply = ""
             var assistantReasoning = ""
             var streamAccumulator = ResponseNormalizer.Accumulator()
             var finishReason = "stop"
@@ -897,7 +907,15 @@ public actor AgentLoop {
                         }
                         assistantContent += delta
                         streamAccumulator.ingestContentDelta(delta)
-                        await events(.contentDelta(delta))
+                        let visible = displayStream.append(delta)
+                        if let previous = repeatedAnswer {
+                            heldReply += visible
+                            if !previous.hasPrefix(heldReply) {
+                                await events(.contentDelta(heldReply))
+                                heldReply = ""
+                                repeatedAnswer = nil
+                            }
+                        } else if !visible.isEmpty { await events(.contentDelta(visible)) }
                     case .toolCallDelta(let index, let id, let name, let argsAppend):
                         if reasoningEndedAt == nil, reasoningStartedAt != nil {
                             reasoningEndedAt = Date()
@@ -978,6 +996,9 @@ public actor AgentLoop {
                 throw error
             }
             didReactiveCompactThisStep = false
+            let tail = displayStream.flush()
+            if repeatedAnswer != nil { heldReply += tail }
+            else if !tail.isEmpty { await events(.contentDelta(tail)) }
 
             let thinkingDurationSeconds: Int? = {
                 guard !assistantReasoning.isEmpty, let start = reasoningStartedAt else { return nil }
@@ -986,6 +1007,7 @@ public actor AgentLoop {
             }()
 
             if streamCancelled || Task.isCancelled {
+                if !heldReply.isEmpty { await events(.contentDelta(heldReply)) }
                 // Keep prose AND partial reasoning so the user can re-read
                 // what the model thought before Stop. DROP partial tool
                 // calls — their argument JSON is truncated and replaying
@@ -998,7 +1020,7 @@ public actor AgentLoop {
                 if !body.isEmpty || reasoning != nil {
                     let partial = ChatMessage(
                         role: .assistant,
-                        content: body,
+                        content: VerificationLedger.sanitizeUnsupportedClaim(body, state: convo.verification),
                         reasoningContent: reasoning,
                         thinkingDurationSeconds: thinkSecs
                     )
@@ -1044,20 +1066,14 @@ public actor AgentLoop {
                     content: thinkingSource,
                     thinkingDurationSeconds: thinkingDurationSeconds
                 )
-            var displayContent = normalized.usedInlineFallback
+            let rawContent = normalized.usedInlineFallback
                 ? normalized.content
                 : taggedBody
-            let unsupportedClaimBeforeSanitize = invocations.isEmpty
-                && VerificationLedger.hasUnsupportedClaim(
-                    content: displayContent,
-                    state: convo.verification)
-            if unsupportedClaimBeforeSanitize {
-                displayContent = VerificationLedger.sanitizeUnsupportedClaim(
-                    displayContent,
-                    state: convo.verification)
-            }
+            let displayContent = VerificationLedger.sanitizeUnsupportedClaim(rawContent, state: convo.verification)
+            // With no edit, report the lack of evidence directly. Do not prompt
+            // for more tool use merely because the model invented a success.
             let needsEvidenceGate = convo.verification?.hasPending == true
-                || unsupportedClaimBeforeSanitize
+                || (displayContent != rawContent && convo.verification?.hasEdits == true)
             let assistantMsg = ChatMessage(
                 role: .assistant,
                 content: displayContent,
@@ -1065,8 +1081,13 @@ public actor AgentLoop {
                 toolCalls: invocations,
                 thinkingDurationSeconds: stampedThinkSecs
             )
-            convo.messages.append(assistantMsg)
-            await events(.assistantMessage(assistantMsg))
+            let duplicate = invocations.isEmpty && reasoningSnapshot == nil && assistantReasoning.isEmpty
+                && repeatedAnswer == displayContent && heldReply == displayContent
+            if !duplicate {
+                if !heldReply.isEmpty { await events(.contentDelta(heldReply)) }
+                convo.messages.append(assistantMsg)
+                await events(.assistantMessage(assistantMsg))
+            }
             for note in repairNotes {
                 await events(.info(note))
             }
@@ -1110,6 +1131,7 @@ public actor AgentLoop {
                     GovernorPolicy(),
                 ]).decide(finishSnapshot).halt
                 if let finishHalt {
+                    VerificationLedger.finalizeStatus(conversation: &convo, outcome: .blocked)
                     // Policy hard-stop: never mark a session goal complete.
                     if let goal = goalOrchestrator, !config.rawMode {
                         _ = await goal.evaluateTurnEnd(achieved: false, gaps: [finishHalt])
@@ -1127,11 +1149,13 @@ public actor AgentLoop {
                     if case let .forceContinue(nudge, _) = GroundingPolicy().evaluate(finishSnapshot) {
                         if let nudge { pendingNudges.append(nudge) }
                         groundingForceCount += 1
+                        retryingFinish = true
                         continue
                     }
                     if case let .forceContinue(nudge, _) = EditVerifyPolicy().evaluate(finishSnapshot) {
                         if let nudge { pendingNudges.append(nudge) }
                         editVerifyForceCount += 1
+                        retryingFinish = true
                         continue
                     }
                     // Evidence-based gate: pending edited files or an unsupported
@@ -1149,6 +1173,7 @@ public actor AgentLoop {
                         }
                         pendingNudges.append(nudge)
                         editVerifyForceCount += 1
+                        retryingFinish = true
                         continue
                     }
                 }
@@ -1171,7 +1196,7 @@ public actor AgentLoop {
                         plan: plan,
                         recentErrorFlags: recentToolErrorFlags,
                         soft: GoalAssessment.SoftSignals(
-                            buildVerified: hasBuildGuardPass && !lastBuildGuardFailed,
+                            buildVerified: convo.verification?.hasPassedCheck(.build) == true,
                             // Count only true tool outcomes (exclude BuildGuard flag appends
                             // by using recent tool call count as rounds proxy).
                             successfulToolRounds: recentToolCalls.filter { call in
@@ -1194,6 +1219,7 @@ public actor AgentLoop {
                         await events(.info("Goal still open — continuing"))
                         continue
                     case .pause(let reason):
+                        VerificationLedger.finalizeStatus(conversation: &convo, outcome: .blocked)
                         await events(.info("Goal paused: \(reason.label)"))
                 await Self.captureEndOfTurnMemory(memoryBackend, conversation: convo, dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
                         await ExtensionRegistry.shared.turnEnd(conversation: convo, reason: "finished")
@@ -1234,7 +1260,7 @@ public actor AgentLoop {
                     continue
                 }
                 stopHookAlreadyFired = true
-                VerificationLedger.finalizeStatus(conversation: &convo)
+                VerificationLedger.finalizeStatus(conversation: &convo, outcome: finishReason == "stop" ? nil : .blocked)
                 // Grok dream consolidation (best-effort)
                 // Wave C: flush session log so dream has fuel; always turnEnd.
                 await Self.captureEndOfTurnMemory(memoryBackend, conversation: convo, dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
@@ -1301,6 +1327,7 @@ public actor AgentLoop {
                     }
                     await Self.closeToolCalls(
                         invocations, reason: terminalReason, convo: &convo, events: events)
+                    VerificationLedger.finalizeStatus(conversation: &convo, outcome: .blocked)
                     // Must emit .finished — previously we only broke the loop,
                     // so UI/terminal never got a terminal reason (stall/governor/cap).
                 await Self.captureEndOfTurnMemory(memoryBackend, conversation: convo, dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
@@ -1323,7 +1350,6 @@ public actor AgentLoop {
 
             // Dispatch read-only builtins concurrently; keep mutations serial.
             var anyMutation = false
-            var pendingAutoVerifyPaths: [String] = []
             var cancelledMidDispatch = false
             var dispatchIndex = 0
             while dispatchIndex < invocations.count && !cancelledMidDispatch {
@@ -1364,7 +1390,6 @@ public actor AgentLoop {
                             inv, result: result, convo: &convo, context: &context,
                             recentToolErrorFlags: &recentToolErrorFlags,
                             lastToolOutput: &lastToolOutput,
-                            pendingAutoVerifyPaths: &pendingAutoVerifyPaths,
                             pendingNudges: &pendingNudges,
                             events: events) || anyMutation
                     }
@@ -1374,7 +1399,6 @@ public actor AgentLoop {
                         inv, result: result, convo: &convo, context: &context,
                         recentToolErrorFlags: &recentToolErrorFlags,
                         lastToolOutput: &lastToolOutput,
-                        pendingAutoVerifyPaths: &pendingAutoVerifyPaths,
                         pendingNudges: &pendingNudges,
                         events: events) || anyMutation
                 }
@@ -1404,7 +1428,6 @@ public actor AgentLoop {
                             inv, result: result, convo: &convo, context: &context,
                             recentToolErrorFlags: &recentToolErrorFlags,
                             lastToolOutput: &lastToolOutput,
-                            pendingAutoVerifyPaths: &pendingAutoVerifyPaths,
                             pendingNudges: &pendingNudges,
                             events: events) || anyMutation
                     }
@@ -1430,7 +1453,6 @@ public actor AgentLoop {
                         inv, result: result, convo: &convo, context: &context,
                         recentToolErrorFlags: &recentToolErrorFlags,
                         lastToolOutput: &lastToolOutput,
-                        pendingAutoVerifyPaths: &pendingAutoVerifyPaths,
                         pendingNudges: &pendingNudges,
                         events: events) || anyMutation
                 }
@@ -1462,14 +1484,6 @@ public actor AgentLoop {
             }
             if !cancelledMidDispatch {
                 refill.recordToolTurn()
-            }
-            // Flush AutoVerify after all tool results (pairing-safe).
-            if !cancelledMidDispatch, !pendingAutoVerifyPaths.isEmpty {
-                flushAutoVerify(
-                    paths: pendingAutoVerifyPaths,
-                    workingDirectory: context.workingDirectory,
-                    convo: &convo)
-                pendingAutoVerifyPaths.removeAll()
             }
             // Safe to inject steers only after every tool_call has a tool result.
             if !cancelledMidDispatch {
@@ -1518,6 +1532,7 @@ public actor AgentLoop {
                     toolClassification: toolClassification)
                 let postDecision = policyEngine.decide(postSnapshot)
                 if let halt = postDecision.halt {
+                    VerificationLedger.finalizeStatus(conversation: &convo, outcome: .blocked)
                     // Policy hard-stops (stall/governor/cap) always win.
                     // StopDetector only applies on *natural* finish (no tools),
                     // not after tool dispatch — bail prose must not defeat caps.
@@ -1573,51 +1588,35 @@ public actor AgentLoop {
                 return convo
             }
 
-            if anyMutation && config.verifyEdits && !config.rawMode {
-                mutatingBatchesSinceBuildGuard += 1
-                let shouldRunBuildGuard = !hasBuildGuardPass
-                    || lastBuildGuardFailed
-                    || mutatingBatchesSinceBuildGuard >= 3
-                if shouldRunBuildGuard {
-                    mutatingBatchesSinceBuildGuard = 0
-                    let buildOutcome = await BuildGuard.verify(at: context.workingDirectory)
-                    switch buildOutcome {
-                    case .failed(let log):
-                        lastBuildGuardFailed = true
-                        var v = convo.verification ?? VerificationState()
-                        v.recordCheck(.build, passed: false, toolCallID: "buildguard")
-                        convo.verification = v
-                        // User-role system reminder — never an unpaired `.tool` row.
-                        convo.messages.append(.init(
-                            role: .user,
-                            content: SystemReminder.buildGuard(
-                                succeeded: false,
-                                detail: String(log.prefix(8000)))))
-                        recentToolErrorFlags.append(true)
-                        recentErrorCounts.append(Governor.errorCount(inBuildLog: log))
-                        await events(.buildFailed(log: log))
-                    case .passed:
-                        lastBuildGuardFailed = false
-                        hasBuildGuardPass = true
-                        var v = convo.verification ?? VerificationState()
-                        v.recordCheck(.build, passed: true, toolCallID: "buildguard")
-                        convo.verification = v
-                        // Inject success as a user-role system reminder so (1) the model
-                        // knows the project compiles, (2) editAlreadyVerifiedThisTurn
-                        // sees the success marker, without breaking OpenAI tool pairing.
-                        convo.messages.append(.init(
-                            role: .user,
-                            content: SystemReminder.buildGuard(succeeded: true)))
-                        recentToolErrorFlags.append(false)
-                        recentErrorCounts.append(0)
-                        await events(.buildPassed)
-                    case .noBuildSystem:
-                        // Cheap path — keep verifying next mutation until a project exists.
-                        // Do not emit `.buildPassed` (that claimed a green build with no tool).
-                        lastBuildGuardFailed = false
-                        await events(.buildSkipped(reason:
-                            "No Package.swift / .xcodeproj / Cargo.toml / package.json+tsconfig in the working directory."))
+            // At most one automatic attempt. Additional checks are explicit
+            // model tool calls, including after a denial or a later edit.
+            if anyMutation, config.verifyEdits, !config.rawMode, !didTryAutoCheck,
+               convo.verification?.hasPending == true, context.executionMode != .plan,
+               !config.disabledToolNames.contains("run_shell"), let root = context.usableWorkspaceRoot,
+               let command = BuildGuard.automaticCommand(at: root),
+               let kind = VerificationLedger.classifyShellCommand(command),
+               let data = try? JSONSerialization.data(withJSONObject: ["command": command, "timeoutSeconds": 60]) {
+                didTryAutoCheck = true
+                let call = ToolCallInvocation(id: "verify-\(UUID().uuidString)", name: "run_shell",
+                                              arguments: String(decoding: data, as: UTF8.self))
+                let result = await dispatchOne(call, context: context, events: events)
+                await events(.toolResult(invocation: call, result: result))
+                if result.extras["shell_command"] == command, result.extras["shell_exit_code"] != nil, !Task.isCancelled {
+                    convo.verification?.recordShell(command: command, background: false, result: result, id: call.id)
+                    let passed = convo.verification?.hasPassedCheck(kind) == true
+                    let log = String(result.content.prefix(8000))
+                    recentToolErrorFlags.append(!passed)
+                    recentErrorCounts.append(passed ? 0 : Governor.errorCount(inBuildLog: log))
+                    // Wire-only user reminder preserves tool-call/result pairing.
+                    if kind == .build {
+                        convo.messages.append(.init(role: .user, content: SystemReminder.buildGuard(
+                            succeeded: passed, detail: passed ? "" : log)))
+                        await events(passed ? .buildPassed : .buildFailed(log: log))
+                    } else {
+                        convo.messages.append(.init(role: .user, content: "# System reminder — Diagnostics\n\(log)"))
                     }
+                } else {
+                    await events(.buildSkipped(reason: "Automatic check unavailable, changed or blocked. No pass recorded."))
                 }
             }
 
@@ -1636,6 +1635,7 @@ public actor AgentLoop {
         // (finish / stall / governor break paths set didEmitFinished).
         let hitCap = iteration >= config.maxIterations
         if hitCap, !didEmitFinished {
+            VerificationLedger.finalizeStatus(conversation: &convo, outcome: .blocked)
             await events(.iterationCapHit(cap: config.maxIterations))
             // Cap exits the while without a finish-path event; emit one so
             // listeners (terminal notify, status) see a definitive end reason.
@@ -1983,7 +1983,6 @@ public actor AgentLoop {
         context: inout ToolContext,
         recentToolErrorFlags: inout [Bool],
         lastToolOutput: inout ToolOutputInfo?,
-        pendingAutoVerifyPaths: inout [String],
         pendingNudges: inout [String],
         events: @escaping @Sendable (LoopEvent) async -> Void
     ) async -> Bool {
@@ -1999,31 +1998,34 @@ public actor AgentLoop {
         // Verification ledger: mutations advance revisions/invalidate old evidence;
         // successful related reads/checks record evidence. Persisted on Conversation.
         var verification = convo.verification ?? VerificationState()
-        let verifyingWorkingDirectory = context.workingDirectory
+        let verifyingWorkingDirectory = context.worktreeRoot ?? context.workingDirectory
         let toolArgs = ChatLoop.parseToolArgs(inv.arguments)
-        if !result.mutatedPaths.isEmpty, !result.isError {
+        if !result.mutatedPaths.isEmpty {
             let paths = result.mutatedPaths.map {
                 VerificationLedger.normalizedPath($0, workingDirectory: verifyingWorkingDirectory)
             }
             verification.recordMutation(paths: paths, toolCallID: inv.id)
         } else if inv.name == "read_file" || inv.name == "read_file_range" {
-            if let rawPath = (toolArgs["path"] as? String) ?? (toolArgs["file_path"] as? String) {
-                let path = VerificationLedger.normalizedPath(rawPath, workingDirectory: verifyingWorkingDirectory)
+            if let path = result.extras["read_file_path"], result.extras["read_file_scope"] == "full" {
                 verification.recordRead(path: path, toolCallID: inv.id, passed: !result.isError)
             }
         } else if inv.name == "project_diagnostics" {
-            let lower = result.content.lowercased()
-            let passed = !result.isError && !lower.contains("error ts") && !lower.contains("error:")
-            verification.recordCheck(.diagnostics, passed: passed, toolCallID: inv.id)
+            verification.recordDiagnostics(result, id: inv.id, root: verifyingWorkingDirectory)
         } else if inv.name == "xcode_build" {
-            verification.recordCheck(.build, passed: !result.isError, toolCallID: inv.id)
+            let action = (toolArgs["action"] as? String)?.lowercased()
+            if action == "test" || action == "build" {
+                let passed = !result.isError && result.extras["xcode_action"] == action && result.extras["xcode_exit_code"] == "0"
+                let scoped = result.extras["xcode_directory"] != verifyingWorkingDirectory.path || !(result.extras["xcode_filter"] ?? "").isEmpty
+                verification.recordCheck(action == "test" ? .test : .build, passed: passed, toolCallID: inv.id, scoped: scoped)
+            } else if action == "clean" { verification.invalidateProjectChecks() }
         } else if inv.name == "git_diff" {
             verification.recordCheck(.diff, passed: !result.isError, toolCallID: inv.id)
         } else if inv.name == "run_shell" {
-            if let command = toolArgs["command"] as? String,
-               let kind = VerificationLedger.classifyShellCommand(command) {
-                verification.recordCheck(kind, passed: !result.isError, toolCallID: inv.id)
-            }
+            verification.recordShell(command: toolArgs["command"] as? String,
+                                     background: ToolArguments(dictionary: toolArgs).bool("background"),
+                                     result: result, id: inv.id)
+        } else if inv.name == "execute_code" {
+            verification.invalidateProjectChecks()
         }
         convo.verification = verification
 
@@ -2063,27 +2065,14 @@ public actor AgentLoop {
                         path: Self.resolvedPath(path, workingDirectory: context.workingDirectory),
                         conversationID: convo.id)
                 }
-            } else if inv.name == "read_file" || inv.name == "read_file_range" {
-                let args = ChatLoop.parseToolArgs(inv.arguments)
-                let rawPath = (args["path"] as? String) ?? (args["file_path"] as? String)
-                if let rawPath {
-                    let resolved = Self.resolvedPath(rawPath,
-                                                     workingDirectory: context.workingDirectory)
-                    if let change = await FileChangeTracker.shared.detectExternalChange(
-                        path: resolved, conversationID: convo.id) {
-                        pendingNudges.append(SystemReminder.changedOnDisk(
-                            path: change.path, preview: change.preview))
-                    }
-                }
+            } else if (inv.name == "read_file" || inv.name == "read_file_range"),
+                      let path = result.extras["read_file_path"],
+                      let change = await FileChangeTracker.shared.detectExternalChange(path: path, conversationID: convo.id) {
+                convo.verification?.invalidateProjectChecks()
+                pendingNudges.append(SystemReminder.changedOnDisk(path: change.path, preview: change.preview))
             }
         }
 
-        // Buffer AutoVerify paths — flush after the full tool batch so we never
-        // insert role=user between tool results (OpenAI pairing).
-        if !result.mutatedPaths.isEmpty && !result.isError
-            && config.verifyEdits && !config.rawMode {
-            pendingAutoVerifyPaths.append(contentsOf: result.mutatedPaths)
-        }
         return mutated
     }
 
@@ -2095,46 +2084,6 @@ public actor AgentLoop {
             return (raw as NSString).standardizingPath
         }
         return workingDirectory.appendingPathComponent(raw).standardizedFileURL.path
-    }
-
-    /// Append AutoVerify reminders after all tool results for this assistant turn.
-    private func flushAutoVerify(
-        paths: [String],
-        workingDirectory: URL,
-        convo: inout Conversation
-    ) {
-        guard !paths.isEmpty else { return }
-        for mutatedPath in paths {
-            let url: URL
-            if mutatedPath.hasPrefix("/") {
-                url = URL(fileURLWithPath: mutatedPath)
-            } else {
-                url = URL(fileURLWithPath: mutatedPath, relativeTo: workingDirectory)
-                    .standardizedFileURL
-            }
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
-                  !isDir.boolValue else { continue }
-            let tailContent: String
-            do {
-                let raw = try String(contentsOf: url, encoding: .utf8)
-                let lines = raw.components(separatedBy: "\n")
-                let keepLines = 20
-                if lines.count <= keepLines {
-                    tailContent = raw
-                } else {
-                    let tail = lines.suffix(keepLines).joined(separator: "\n")
-                    tailContent = "… [\(lines.count - keepLines) lines above] …\n\(tail)"
-                }
-            } catch {
-                continue
-            }
-            convo.messages.append(.init(
-                role: .user,
-                content: SystemReminder.autoVerify(
-                    path: mutatedPath,
-                    tail: tailContent)))
-        }
     }
 
     // MARK: - Thinking normalize
@@ -2453,6 +2402,8 @@ public actor AgentLoop {
         dreamConsolidator: (any MemoryConsolidating)?,
         events: @escaping @Sendable (LoopEvent) async -> Void
     ) async -> Conversation {
+        var convo = convo
+        VerificationLedger.finalizeStatus(conversation: &convo, outcome: .blocked)
         await events(.error(description: "rapid refill blocked"))
         await InterjectionBuffer.shared.clear(conversationId: convo.id)
         await Self.captureEndOfTurnMemory(

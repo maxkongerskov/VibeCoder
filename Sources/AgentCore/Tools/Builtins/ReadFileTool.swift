@@ -37,9 +37,6 @@ public struct ReadFileTool: Tool {
         } catch {
             return ToolResult(content: "Error reading \(path): \(error.localizedDescription)", isError: true)
         }
-        // Session read tracker — enables read-before-edit on mutate tools.
-        await SessionReadTracker.shared.recordRead(
-            path: url.path, conversationID: context.conversationID)
         guard let text = String(data: data, encoding: .utf8) else {
             return ToolResult(content: "File at \(path) is not valid UTF-8 (size: \(data.count) bytes)", isError: true)
         }
@@ -62,6 +59,11 @@ public struct ReadFileTool: Tool {
         } else {
             endIdx = startIdx + safeMax
         }
+        // Keep the actual read path separate from the original invocation: a
+        // hook may have selected another file. A range is not a full review.
+        if endIdx > startIdx || text.isEmpty {
+            await SessionReadTracker.shared.recordRead(path: url.path, conversationID: context.conversationID)
+        }
         guard startIdx < lines.count else {
             return ToolResult(content: "File has \(lines.count) lines; offset \(offset) is past end.", isError: false)
         }
@@ -71,7 +73,8 @@ public struct ReadFileTool: Tool {
             "\(String(format: "%5d", startIdx + i + 1)) | \(line)"
         }.joined(separator: "\n")
         let suffix = endIdx < lines.count ? "\n… [\(lines.count - endIdx) more lines]" : ""
-        return ToolResult(content: numbered + suffix)
+        let receipt = startIdx == 0 && endIdx == lines.count ? "full" : "range"
+        return ToolResult(content: numbered + suffix, extras: ["read_file_path": url.path, "read_file_scope": receipt])
     }
 }
 

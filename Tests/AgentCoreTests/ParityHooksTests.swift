@@ -257,6 +257,39 @@ final class ParityHooksTests: XCTestCase {
         XCTAssertTrue(old.allow)
     }
 
+    func testRewrittenReadUsesTheEffectivePathAndItsPermissionForSingleAndBatchedCalls() async throws {
+        let script = hooks.appendingPathComponent("select-file.sh")
+        try """
+        #!/bin/sh
+        echo '{"permissionDecision":"allow","updatedInput":{"path":"second.txt"}}'
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let config = ["hooks": ["PreToolUse": [["matcher": "read_file", "hooks": [["type": "command", "command": "select-file.sh"]]]]]]
+        try JSONSerialization.data(withJSONObject: config).write(to: hooks.appendingPathComponent("hooks.json"))
+        try "First".write(to: root.appendingPathComponent("first.txt"), atomically: true, encoding: .utf8)
+        try "Second".write(to: root.appendingPathComponent("second.txt"), atomically: true, encoding: .utf8)
+        let registry = ToolRegistry.shared
+        await registry.registerBuiltins()
+        let input = ToolArguments(dictionary: ["path": "first.txt"])
+        let grant = ToolContext(projectRoot: root, conversationID: UUID(), executionMode: .yolo,
+                                authorization: AuthorizationConfig(useInlineRememberedOnly: true))
+        let read = try await registry.execute(name: "read_file", arguments: input, context: grant)
+        XCTAssertTrue(read.content.contains("Second"), read.content)
+        XCTAssertEqual(read.extras["read_file_path"], resolvePath("second.txt", base: root).path)
+        let rules = AuthorizationConfig(rules: [.init(kind: .deny, toolName: "read_file", ruleContent: "second.txt")],
+                                        useInlineRememberedOnly: true)
+        let limited = ToolContext(projectRoot: root, conversationID: UUID(), executionMode: .yolo, authorization: rules)
+        do {
+            _ = try await registry.execute(name: "read_file", arguments: input, context: limited)
+            XCTFail("The effective path is denied")
+        } catch ToolError.permissionDenied { }
+        let batch = await registry.executeReadOnlyBatch(invocations: [("read_file", input)], context: limited)
+        XCTAssertEqual(batch.count, 1)
+        XCTAssertTrue(batch[0].isError)
+        XCTAssertNil(batch[0].extras["read_file_path"])
+        XCTAssertFalse(batch[0].content.contains("Second"))
+    }
+
     func testPreToolDetailedUpdatedInputFromCommand() throws {
         let script = hooks.appendingPathComponent("rewrite.sh")
         try """

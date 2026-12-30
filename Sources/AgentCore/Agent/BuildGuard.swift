@@ -87,6 +87,21 @@ public enum BuildGuard {
         return kind
     }
 
+    /// The loop must dispatch this through its registered shell tool. Do not
+    /// install missing tools or choose a scheme on the user's behalf.
+    static func automaticCommand(at root: URL) -> String? {
+        switch detectKind(at: root) {
+        case .swiftPackage: return "swift build --disable-automatic-resolution"
+        case .cargo: return "cargo check --offline"
+        case .npm:
+            return FileManager.default.isExecutableFile(atPath: root.appendingPathComponent("node_modules/.bin/tsc").path)
+                ? "./node_modules/.bin/tsc --noEmit" : nil
+        case .xcodeWorkspace, .xcodeProject, .none: return nil
+        }
+    }
+
+    /// Direct host API for an already authorized build. AgentLoop uses the
+    /// permissioned tool path, including host policy, cancellation and receipts.
     public static func verify(at workingDirectory: URL) async -> Outcome {
         switch detectKind(at: workingDirectory) {
         case .swiftPackage:
@@ -101,8 +116,10 @@ public enum BuildGuard {
                                     workingDirectory: workingDirectory, timeout: 180)
             return r.exitCode == 0 ? .passed : .failed(log: r.stderr.isEmpty ? r.stdout : r.stderr)
         case .npm:
-            let r = ShellRunner.run(executable: "/usr/bin/env",
-                                    arguments: ["npx", "tsc", "--noEmit"],
+            let tsc = workingDirectory.appendingPathComponent("node_modules/.bin/tsc").path
+            guard FileManager.default.isExecutableFile(atPath: tsc) else { return .noBuildSystem }
+            let r = ShellRunner.run(executable: tsc,
+                                    arguments: ["--noEmit"],
                                     workingDirectory: workingDirectory, timeout: 120)
             return r.exitCode == 0 ? .passed : .failed(log: r.stdout + "\n" + r.stderr)
         case .none:

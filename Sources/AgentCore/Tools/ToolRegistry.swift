@@ -177,21 +177,27 @@ public actor ToolRegistry {
     /// PreToolUse with ZCode `updatedInput` / `permissionDecision`. Deny and
     /// `ask` fail closed (no UI broker on this path). Successful rewrite
     /// replaces the model's arguments.
-    private func applyPreToolDetailed(
-        name: String,
+    private func authorizedInput(
+        meta: ToolMetadata,
         arguments: ToolArguments,
         context: ToolContext
-    ) -> (ok: ToolArguments?, deny: ToolResult?) {
+    ) async throws -> (ok: ToolArguments?, deny: ToolResult?) {
+        try await checkPermission(meta: meta, arguments: arguments, context: context)
         let applied = HookDispatcher.applyPreToolDetailed(
-            toolName: name,
+            toolName: meta.name,
             argumentsSummary: String(describing: arguments),
             projectRoot: context.projectRoot,
             worktreeRoot: context.worktreeRoot)
         if let msg = applied.denyMessage {
             return (nil, ToolResult(content: msg, isError: true))
         }
-        if let json = applied.updatedInputJSON, !json.isEmpty,
-           let rewritten = try? ToolArguments(json: json) {
+        if let json = applied.updatedInputJSON, !json.isEmpty {
+            let rewritten = try ToolArguments(json: json)
+            // Grants apply to the reviewed input. Both single calls and batches
+            // must authorize changes before dispatching the effective request.
+            if !(arguments.raw as NSDictionary).isEqual(to: rewritten.raw) {
+                try await checkPermission(meta: meta, arguments: rewritten, context: context)
+            }
             return (rewritten, nil)
         }
         return (arguments, nil)
@@ -227,8 +233,7 @@ public actor ToolRegistry {
                 .map { " Did you mean `\($0)`?" } ?? ""
             throw ToolError.unavailable("Unknown tool: \(name).\(hint) Available: \(available)")
         }
-        try await checkPermission(meta: meta, arguments: arguments, context: context)
-        let preApplied = applyPreToolDetailed(name: name, arguments: arguments, context: context)
+        let preApplied = try await authorizedInput(meta: meta, arguments: arguments, context: context)
         if let denied = preApplied.deny { return denied }
         let effectiveArgs = preApplied.ok ?? arguments
         // PA4: snapshot pre-mutation file state for code-aware /rewind.
@@ -375,8 +380,14 @@ public actor ToolRegistry {
                 }))
                 continue
             }
+            let hookedArgs: ToolArguments
             do {
-                try await checkPermission(meta: meta, arguments: inv.arguments, context: context)
+                let input = try await authorizedInput(meta: meta, arguments: inv.arguments, context: context)
+                if let denied = input.deny {
+                    work.append(WorkItem(index: index, run: { denied }))
+                    continue
+                }
+                hookedArgs = input.ok ?? inv.arguments
             } catch {
                 let message = error.localizedDescription
                 work.append(WorkItem(index: index, run: {
@@ -384,15 +395,6 @@ public actor ToolRegistry {
                 }))
                 continue
             }
-
-            // Pre-tool hooks (same gate as serial execute — deny-tools etc.)
-            let preApplied = applyPreToolDetailed(
-                name: inv.name, arguments: inv.arguments, context: context)
-            if let denied = preApplied.deny {
-                work.append(WorkItem(index: index, run: { denied }))
-                continue
-            }
-            let hookedArgs = preApplied.ok ?? inv.arguments
 
             if let executor = dynamicExecutors[inv.name] {
                 let args = hookedArgs

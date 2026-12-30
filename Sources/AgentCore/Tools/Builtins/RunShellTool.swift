@@ -124,7 +124,8 @@ public struct RunShellTool: Tool {
         }
         return ToolResult(
             content: body,
-            isError: result.exitCode != 0 || cancelled)
+            isError: result.exitCode != 0 || cancelled,
+            extras: ["shell_exit_code": String(result.exitCode), "shell_command": command])
     }
 }
 

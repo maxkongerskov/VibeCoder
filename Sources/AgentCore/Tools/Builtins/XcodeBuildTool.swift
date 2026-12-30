@@ -105,7 +105,8 @@ public struct XcodeBuildTool: Tool {
         let succeeded = r.exitCode == 0
         return ToolResult(
             content: summariseBuild(output: combined, succeeded: succeeded),
-            isError: !succeeded
+            isError: !succeeded,
+            extras: ["xcode_action": "build", "xcode_directory": dir, "xcode_exit_code": String(r.exitCode)]
         )
     }
 
@@ -136,7 +137,9 @@ public struct XcodeBuildTool: Tool {
         let hasFailures = summary.range(of: #"Failed:\s*[1-9]"#, options: .regularExpression) != nil
         return ToolResult(
             content: summary,
-            isError: r.exitCode != 0 || hasFailures
+            isError: r.exitCode != 0 || hasFailures,
+            extras: ["xcode_action": "test", "xcode_directory": dir, "xcode_exit_code": String(r.exitCode),
+                     "xcode_filter": arguments.stringOptional("filter") ?? ""]
         )
     }
 
