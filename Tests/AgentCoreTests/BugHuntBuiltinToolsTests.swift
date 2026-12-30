@@ -128,6 +128,30 @@ final class BugHuntBuiltinToolsTests: XCTestCase {
 
     // MARK: - read_file slicing
 
+    func testReadFileTrailingNewlineDoesNotAddExtraBlankLine() async throws {
+        let file = root.appendingPathComponent("twelve.txt")
+        let body = Array(1...12).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        try body.write(to: file, atomically: true, encoding: .utf8)
+        let result = try await ReadFileTool().execute(
+            arguments: ToolArguments(dictionary: ["path": "twelve.txt"]),
+            context: ctx()
+        )
+        XCTAssertFalse(result.isError, result.content)
+        XCTAssertTrue(result.content.contains("   12 | line 12"), result.content)
+        XCTAssertFalse(result.content.contains("   13 |"), result.content)
+        XCTAssertFalse(result.content.contains("more lines"), result.content)
+        let pastEnd = try await ReadFileTool().execute(
+            arguments: ToolArguments(dictionary: ["path": "twelve.txt", "offset": 2]),
+            context: ctx()
+        )
+        XCTAssertTrue(pastEnd.content.contains("   12 | line 12"), pastEnd.content)
+        let beyond = try await ReadFileTool().execute(
+            arguments: ToolArguments(dictionary: ["path": "twelve.txt", "offset": 50]),
+            context: ctx()
+        )
+        XCTAssertTrue(beyond.content.contains("File has 12 lines"), beyond.content)
+    }
+
     func testReadFileNegativeMaxLinesDoesNotCrash() async throws {
         let file = root.appendingPathComponent("lines.txt")
         try "one\ntwo\nthree\n".write(to: file, atomically: true, encoding: .utf8)

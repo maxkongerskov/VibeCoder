@@ -43,7 +43,15 @@ public struct ReadFileTool: Tool {
         guard let text = String(data: data, encoding: .utf8) else {
             return ToolResult(content: "File at \(path) is not valid UTF-8 (size: \(data.count) bytes)", isError: true)
         }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        // A trailing newline terminates the last line; it does not add an
+        // extra empty line. Counting it made 12-line files report/display 13
+        // lines (and misled models answering line-count questions).
+        if text.hasSuffix("\n"), lines.last == "" {
+            lines.removeLast()
+        } else if text.isEmpty {
+            lines.removeAll()
+        }
         let startIdx = max(0, offset - 1)
         let safeMax = max(0, maxLines)
         let endIdx: Int
