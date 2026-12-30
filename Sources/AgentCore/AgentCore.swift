@@ -12,7 +12,7 @@ import Foundation
 
 /// User-facing product identity and on-disk app-support folder name.
 public enum AppBranding {
-    public static let displayName = "VibeCoder"
+    public static let displayName = "VibeCode"
     /// `~/Library/Application Support/VibeCoder/`
     public static let appSupportFolderName = "VibeCoder"
     public static let projectsFolderName = "VibeCoder Projects"

@@ -324,7 +324,7 @@ public final class MCPCallbackServer: @unchecked Sendable {
             text-align:center;padding:3rem;color:#333;}\
             h1{color:#34c759;}</style></head>\
             <body><h1>✅ Authorized</h1>\
-            <p>You can close this tab and return to VibeCoder.</p>\
+            <p>You can close this tab and return to VibeCode.</p>\
             </body></html>
             """
             self.respond(connection: connection, status: 200,

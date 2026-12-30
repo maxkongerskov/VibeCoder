@@ -33,6 +33,14 @@ final class ParityPromptComposerTests: XCTestCase {
         XCTAssertFalse(prompt.contains("gitStatus:"), prompt)
     }
 
+    // MARK: - Composer: identity
+
+    func testComposerIdentifiesAsVibeCode() {
+        let (prompt, _) = AgentSystemPromptComposer.compose(makeInput(gitStatusSnapshot: ""))
+        XCTAssertTrue(prompt.contains("You are VibeCode, a local-first coding agent"), prompt)
+        XCTAssertFalse(prompt.contains("You are VibeCoder"), prompt)
+    }
+
     // MARK: - Composer: behavior sections
 
     func testComposerIncludesFourBehaviorSectionHeadings() {

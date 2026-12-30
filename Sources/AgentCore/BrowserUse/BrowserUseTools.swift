@@ -25,7 +25,7 @@ public struct BrowserNavigateTool: Tool {
     public static let schema = ToolSchema(
         name: name,
         description: """
-        Open a URL in VibeCoder's isolated this-Mac browser (WKWebView, not your \
+        Open a URL in VibeCode's isolated this-Mac browser (WKWebView, not your \
         desktop Chrome/Safari, not cloud, not phone/LAN remote). Requires the \
         Browser use opt-in. Fails closed on local/private URLs.
         """,
