@@ -94,13 +94,19 @@ public enum ToolCallRepair {
             return ArgumentRepair(json: trimmed, repaired: false)
         }
 
-        // A string that itself contains a JSON object (double-encoded arguments).
+        // A string that itself contains a JSON object (double-encoded arguments). Repair the
+        // inner document too so escaped malformed JSON (trailing comma, fence) still works.
         if trimmed.hasPrefix("\""), trimmed.hasSuffix("\""),
            let data = trimmed.data(using: .utf8),
            let inner = try? JSONSerialization.jsonObject(
-                with: data, options: [.fragmentsAllowed]) as? String,
-           isValidObject(inner), !hasTrailingComma(inner) {
-            return ArgumentRepair(json: inner.trimmingCharacters(in: .whitespacesAndNewlines), repaired: true)
+                with: data, options: [.fragmentsAllowed]) as? String {
+            if isValidObject(inner), !hasTrailingComma(inner) {
+                return ArgumentRepair(json: inner.trimmingCharacters(in: .whitespacesAndNewlines), repaired: true)
+            }
+            let nested = repairArguments(inner)
+            if nested.repaired || nested.json != inner {
+                return ArgumentRepair(json: nested.json, repaired: true)
+            }
         }
 
         var candidate = trimmed
@@ -113,11 +119,7 @@ public enum ToolCallRepair {
             .replacingOccurrences(of: "”", with: "\"")
             .replacingOccurrences(of: "‘", with: "'")
             .replacingOccurrences(of: "’", with: "'")
-        candidate = replacingRegex(candidate, pattern: #",\s*([}\]])"#, template: "$1")
-        candidate = replacingRegex(
-            candidate,
-            pattern: #"([{,]\s*)([A-Za-z_][A-Za-z0-9_-]*)(\s*:)"#,
-            template: "$1\"$2\"$3")
+        candidate = normalizedObjectText(candidate)
         if isValidObject(candidate), !hasTrailingComma(candidate) {
             return ArgumentRepair(json: candidate.trimmingCharacters(in: .whitespacesAndNewlines), repaired: true)
         }
@@ -128,10 +130,7 @@ public enum ToolCallRepair {
             if isValidObject(slice), !hasTrailingComma(slice) {
                 return ArgumentRepair(json: slice.trimmingCharacters(in: .whitespacesAndNewlines), repaired: true)
             }
-            let quoted = replacingRegex(
-                replacingRegex(slice, pattern: #",\s*([}\]])"#, template: "$1"),
-                pattern: #"([{,]\s*)([A-Za-z_][A-Za-z0-9_-]*)(\s*:)"#,
-                template: "$1\"$2\"$3")
+            let quoted = normalizedObjectText(slice)
             if isValidObject(quoted), !hasTrailingComma(quoted) {
                 return ArgumentRepair(json: quoted.trimmingCharacters(in: .whitespacesAndNewlines), repaired: true)
             }
@@ -142,6 +141,21 @@ public enum ToolCallRepair {
             let swapped = candidate.replacingOccurrences(of: "'", with: "\"")
             if isValidObject(swapped), !hasTrailingComma(swapped) {
                 return ArgumentRepair(json: swapped.trimmingCharacters(in: .whitespacesAndNewlines), repaired: true)
+            }
+        }
+
+        // Truncated streamed arguments: an object missing one to three closing braces (and
+        // maybe a trailing comma) is still unambiguous when adding them yields a valid object.
+        // Anything deeper/invalid is left for the normal tool-error + nudge/retry path.
+        if trimmed.hasPrefix("{"), trimmed.count > 1, trimmed.contains(":") {
+            var closed = candidate
+            while closed.hasSuffix(",") { closed.removeLast() }
+            for _ in 0..<3 {
+                closed.append("}")
+                let normalized = normalizedObjectText(closed)
+                if isValidObject(normalized) {
+                    return ArgumentRepair(json: normalized.trimmingCharacters(in: .whitespacesAndNewlines), repaired: true)
+                }
             }
         }
         return ArgumentRepair(json: raw, repaired: false)
@@ -159,6 +173,21 @@ public enum ToolCallRepair {
               let value = try? JSONSerialization.jsonObject(with: data),
               value is [String: Any] else { return false }
         return true
+    }
+
+    /// Apply the small deterministic JSON repairs shared by all candidate paths: trailing
+    /// commas, unquoted keys, and a missing comma between a complete value and the next key.
+    private static func normalizedObjectText(_ text: String) -> String {
+        var out = replacingRegex(text, pattern: #",\s*([}\]])"#, template: "$1")
+        out = replacingRegex(
+            out,
+            pattern: #"([{,]\s*)([A-Za-z_][A-Za-z0-9_-]*)(\s*:)"#,
+            template: "$1\"$2\"$3")
+        out = replacingRegex(
+            out,
+            pattern: #"((?:\"(?:[^\"\\]|\\.)*\"|-?\d+(?:\.\d+)?|true|false|null))\s+(?=\"[A-Za-z_])"#,
+            template: "$1, ")
+        return out
     }
 
     private static func stripCodeFence(_ text: String) -> String {
