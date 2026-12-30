@@ -182,7 +182,12 @@ public enum FullReplaceCompactor {
         keepRecentTokens: Int? = nil,
         summarizer: (any HistorySummarizing)? = nil
     ) async -> FullReplaceResult {
-        let minCount = keepRecentTokens == nil ? keepRecent + 1 : 2
+        let tokenBudgetActive: Bool = {
+            guard let keepRecentTokens, keepRecentTokens > 0 else { return false }
+            return ChatLoop.estimateTotalTokens(
+                systemPromptTokens: 0, messages: messages) > keepRecentTokens
+        }()
+        let minCount = tokenBudgetActive ? 2 : keepRecent + 1
         guard messages.count > minCount else {
             return FullReplaceResult(
                 messages: messages, summary: "", droppedCount: 0, durableNote: "")
