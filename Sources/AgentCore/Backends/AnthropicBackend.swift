@@ -96,7 +96,9 @@ public actor AnthropicBackend: InferenceBackend {
                             if let message = event["message"] as? [String: Any],
                                let usage = message["usage"] as? [String: Any],
                                let input = usage["input_tokens"] as? Int {
-                                promptTokens = input
+                                let cacheRead = usage["cache_read_input_tokens"] as? Int ?? 0
+                                let cacheWrite = usage["cache_creation_input_tokens"] as? Int ?? 0
+                                promptTokens = input + cacheRead + cacheWrite
                             }
                         case "content_block_start":
                             let blockIndex = (event["index"] as? Int) ?? 0
@@ -273,14 +275,20 @@ public actor AnthropicBackend: InferenceBackend {
         body["temperature"] = request.sampling.temperature
         body["top_p"] = request.sampling.topP
         if !request.tools.isEmpty {
-            body["tools"] = request.tools.map { tool -> [String: Any] in
+            body["tools"] = request.tools.enumerated().map { index, tool -> [String: Any] in
                 let schema = (try? JSONSerialization.jsonObject(
                     with: JSONEncoder().encode(tool.parameters))) as? [String: Any] ?? [:]
-                return [
+                var encoded: [String: Any] = [
                     "name": tool.name,
                     "description": tool.description,
                     "input_schema": schema
                 ]
+                // Mark the final tool definition as an ephemeral prompt-cache breakpoint;
+                // Anthropic caches the full stable prefix (system + tools) on reuse.
+                if index == request.tools.count - 1 {
+                    encoded["cache_control"] = ["type": "ephemeral"]
+                }
+                return encoded
             }
         }
         if let thinking = request.thinking, thinking.capability.style == .anthropicBudget {

@@ -123,6 +123,10 @@ public actor AgentLoop {
         /// the right thinking parameters into their HTTP bodies.
         public var thinking: ThinkingRequestConfig?
 
+        /// Optional stable prompt-cache key passed to backends that support
+        /// explicit cache routing (e.g. OpenAI Responses `prompt_cache_key`).
+        public var promptCacheKey: String?
+
         /// Goal-driven mode: when non-nil, the loop wraps each turn in
         /// goal orchestration (stall detection, cap enforcement, premature-
         /// stop defeat). The model's `halt` decisions are routed through
@@ -177,6 +181,7 @@ public actor AgentLoop {
                     xcodeMCPEnabled: Bool = false,
                     mcpServers: [MCPServerConfig] = [],
                     thinking: ThinkingRequestConfig? = nil,
+                    promptCacheKey: String? = nil,
                     goalDescription: String? = nil,
                     goalSeedAttemptCount: Int = 0,
                     goalSeedLastFingerprint: String? = nil,
@@ -207,6 +212,7 @@ public actor AgentLoop {
             self.xcodeMCPEnabled = xcodeMCPEnabled
             self.mcpServers = mcpServers
             self.thinking = thinking
+            self.promptCacheKey = promptCacheKey
             self.goalDescription = goalDescription
             self.goalSeedAttemptCount = goalSeedAttemptCount
             self.goalSeedLastFingerprint = goalSeedLastFingerprint
@@ -810,7 +816,8 @@ public actor AgentLoop {
 
             let request = ChatRequest(model: model, messages: requestMessages,
                                       tools: tools, sampling: sampling,
-                                      thinking: config.thinking)
+                                      thinking: config.thinking,
+                                      promptCacheKey: config.promptCacheKey)
 
             // Stream the model response.
             //

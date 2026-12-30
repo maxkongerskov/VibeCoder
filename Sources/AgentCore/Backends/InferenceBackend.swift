@@ -108,17 +108,22 @@ public struct ChatRequest: Sendable {
     /// thinking:{type}, Anthropic budget_tokens). nil = no thinking
     /// configuration (model default or unsupported).
     public let thinking: ThinkingRequestConfig?
+    /// Stable cache key for providers with explicit prompt-cache routing (OpenAI
+    /// Responses `prompt_cache_key`). Optional; nil leaves provider defaults intact.
+    public let promptCacheKey: String?
 
     public init(model: ModelDescriptor, messages: [ChatMessage],
                 tools: [ToolSchema], sampling: SamplingParams,
                 streamID: UUID = UUID(),
-                thinking: ThinkingRequestConfig? = nil) {
+                thinking: ThinkingRequestConfig? = nil,
+                promptCacheKey: String? = nil) {
         self.model = model
         self.messages = messages
         self.tools = tools
         self.sampling = sampling
         self.streamID = streamID
         self.thinking = thinking
+        self.promptCacheKey = promptCacheKey
     }
 }
 
