@@ -145,4 +145,38 @@ final class ExecutionModePermissionTests: XCTestCase {
         XCTAssertEqual(ExecutionMode.edit.next(), .yolo)
         XCTAssertEqual(ExecutionMode.yolo.next(), .plan)
     }
+    func testExplicitFullModeAllowsOutsideWorkspaceWritesAndDangerousCommands() throws {
+        let root = projectRoot.appendingPathComponent("full-root-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outside = root.deletingLastPathComponent()
+            .appendingPathComponent("agentos-full-outside-\(UUID().uuidString).txt")
+        let ctx = context(mode: .full, withReviewer: false, root: root)
+        let writeArgs = ToolArguments(dictionary: [
+            "path": outside.path,
+            "content": "full-access-ok",
+        ])
+        let fullWrite = ToolAuthorization.evaluate(
+            toolName: "write_file",
+            permission: .mutates,
+            arguments: writeArgs,
+            context: ctx)
+        XCTAssertEqual(fullWrite, .allow)
+
+        let dangerous = ToolAuthorization.evaluate(
+            toolName: "run_shell",
+            permission: .executes,
+            arguments: ToolArguments(dictionary: ["command": "sudo true"]),
+            context: ctx)
+        XCTAssertEqual(dangerous, .allow)
+
+        // Legacy yolo still confines writes outside the workspace.
+        let yolo = context(mode: .yolo, withReviewer: false, root: root)
+        let blocked = ToolAuthorization.evaluate(
+            toolName: "write_file",
+            permission: .mutates,
+            arguments: writeArgs,
+            context: yolo)
+        if case .allow = blocked { XCTFail("legacy yolo must stay confined") }
+    }
 }

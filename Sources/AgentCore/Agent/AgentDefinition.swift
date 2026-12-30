@@ -417,6 +417,8 @@ public struct AgentProfileSettings: Sendable, Equatable {
             return .edit
         case "yolo", "bypasspermissions":
             return .yolo
+        case "full", "fullaccess":
+            return .full
         default:
             return nil
         }

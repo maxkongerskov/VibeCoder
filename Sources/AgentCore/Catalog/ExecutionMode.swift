@@ -37,6 +37,11 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
     /// Full access — edit and run commands with fewer confirmations.
     case yolo
 
+    /// Unrestricted host access: no approval gates, no workspace path confinement.
+    /// Used by hosts that present an explicit, confirmed "Full access" mode and
+    /// turn their OS sandbox off alongside it.
+    case full
+
     // MARK: - Identifiable
 
     public var id: String { rawValue }
@@ -50,6 +55,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         case .build:  return "Ask"
         case .edit:   return "Auto"
         case .yolo:   return "Full"
+        case .full:   return "Full"
         }
     }
 
@@ -60,6 +66,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         case .build:  return "Ask before changes"
         case .edit:   return "Edit automatically"
         case .yolo:   return "Full access"
+        case .full:   return "Full access"
         }
     }
 
@@ -70,6 +77,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         case .build:  return "Ask before each file changes."
         case .edit:   return "Edit selected files or relevant workspace files automatically."
         case .yolo:   return "Edit and run commands with fewer confirmations."
+        case .full:   return "Full access to your computer."
         }
     }
 
@@ -81,6 +89,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         case .build:  return "shield.lefthalf.filled"
         case .edit:   return "pencil.and.ruler"
         case .yolo:   return "bolt.fill"
+        case .full:   return "exclamationmark.triangle.fill"
         }
     }
 
@@ -109,7 +118,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .plan, .build:
             return true
-        case .edit, .yolo:
+        case .edit, .yolo, .full:
             return false
         }
     }
@@ -121,7 +130,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .build:
             return true
-        case .plan, .edit, .yolo:
+        case .plan, .edit, .yolo, .full:
             return false
         }
     }
@@ -131,7 +140,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
     public var isReadOnly: Bool {
         switch self {
         case .plan: return true
-        case .build, .edit, .yolo: return false
+        case .build, .edit, .yolo, .full: return false
         }
     }
 
@@ -171,14 +180,25 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
             Schedule mutations (cron_create / cron_update / cron_delete) still wait \
             on a confirm card in the composer. Still prefer reversible, well-scoped changes.
             """
+        case .full:
+            return """
+            # Execution mode: FULL ACCESS (explicitly confirmed by the user)
+            The user explicitly enabled Full access: tools run without approval prompts and
+            the host removed the workspace sandbox/write fence. You may read, create, change
+            or delete files and run commands anywhere the user's account can access, including
+            outside the open project. Still prefer reversible, well-scoped changes and verify.
+            """
         }
     }
 
     /// Cycle order for ⇧Tab: Plan → Ask → Auto → Full → Plan…
     public func next() -> ExecutionMode {
-        let all = Self.allCases
-        guard let idx = all.firstIndex(of: self) else { return .yolo }
-        return all[(idx + 1) % all.count]
+        switch self {
+        case .plan: return .build
+        case .build: return .edit
+        case .edit: return .yolo
+        case .yolo, .full: return .plan
+        }
     }
 
     /// Accent color hint for the chip. Each mode gets a distinct hue
@@ -190,7 +210,7 @@ public enum ExecutionMode: String, CaseIterable, Sendable, Identifiable {
         case .plan:  return .blue
         case .build:  return .amber
         case .edit:   return .green
-        case .yolo:   return .red
+        case .yolo, .full: return .red
         }
     }
 

@@ -302,13 +302,15 @@ public enum ToolAuthorization {
                     "Plan mode: scheduling is blocked. "
                     + afterPlanApproveAsk)
             }
-            return .ask("Schedule mutation requires confirmation for '\(toolName)'")
+            if context.executionMode != .full {
+                return .ask("Schedule mutation requires confirmation for '\(toolName)'")
+            }
         }
 
         // Dangerous shell: never remembered; interactive shell approver or deny.
         // Plan always hard-blocks. Full/Auto never silent-auto dangerous.
         let isShellTool = toolName == "run_shell" || toolName == "run_shell_command"
-        if isShellTool, let command, SafeBash.isDangerous(command) {
+        if isShellTool, context.executionMode != .full, let command, SafeBash.isDangerous(command) {
             if context.executionMode == .plan {
                 return .deny("Plan mode: dangerous shell commands are blocked.")
             }
@@ -455,6 +457,13 @@ public enum ToolAuthorization {
                 remembered: remMap)
         case .yolo, .none:
             // Full: allow mutates + non-dangerous executes (deny rules / confinement still apply)
+            return applyPlanAndSafeMode(
+                toolName: toolName, permission: permission,
+                arguments: arguments, context: context, base: .allow,
+                remembered: remMap)
+        case .full:
+            // Explicit Confirmed Full access: allow every tool; only explicit deny rules
+            // (already checked above) still apply, and workspace path confinement is skipped.
             return applyPlanAndSafeMode(
                 toolName: toolName, permission: permission,
                 arguments: arguments, context: context, base: .allow,
@@ -673,9 +682,11 @@ public enum ToolAuthorization {
             || toolName == "delete_file"
             || toolName == "move_file"
             || toolName == "create_directory"
-        if isMutatingPathTool {
+        if isMutatingPathTool, context.executionMode != .full {
             // Session plan writes in plan mode are already allowed above;
             // still confine them to workspace (plan file lives under cwd).
+            // Explicit Full access (confirmed by the user, with host sandbox off)
+            // is the only mode that may mutate outside the workspace.
             if let confined = PathConfinement.evaluateMutatingPaths(
                 toolName: toolName,
                 arguments: arguments,
