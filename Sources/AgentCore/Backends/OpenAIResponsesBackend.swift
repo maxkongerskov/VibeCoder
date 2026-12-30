@@ -466,7 +466,7 @@ public actor OpenAIResponsesBackend: InferenceBackend {
         if !request.tools.isEmpty {
             body["tools"] = request.tools.map { tool -> [String: Any] in
                 let schema = (try? JSONSerialization.jsonObject(
-                    with: JSONEncoder().encode(tool.parameters))) as? [String: Any] ?? [:]
+                    with: { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]; return try e.encode(tool.parameters) }())) as? [String: Any] ?? [:]
                 return [
                     "type": "function",
                     "name": tool.name,

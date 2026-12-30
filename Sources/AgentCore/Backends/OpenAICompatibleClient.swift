@@ -104,6 +104,18 @@ public actor OpenAICompatibleClient {
         }
     }
 
+    /// Deterministic JSON encoding for request bodies. Sorting keys keeps
+    /// the rendered tool schemas byte-identical across iterations so local
+    /// servers (llama.cpp/Unsloth) can reuse their prompt cache instead of
+    /// re-prefilling the tool block on every request. Swift dictionaries
+    /// otherwise encode in hash-dependent order.
+    static func encodeRequestBody(_ body: ChatCompletionRequestBody) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(body)
+    }
+
     /// Stream a `/v1/chat/completions` request. Returns an async stream
     /// that yields ChatChunks until `[DONE]`.
     ///
@@ -151,9 +163,7 @@ public actor OpenAICompatibleClient {
                         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                         if let t = config.bearerToken { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
-                        let encoder = JSONEncoder()
-                        encoder.keyEncodingStrategy = .convertToSnakeCase
-                        req.httpBody = try encoder.encode(body)
+                        req.httpBody = try Self.encodeRequestBody(body)
 
                         let (bytes, response) = try await session.bytes(for: req)
 

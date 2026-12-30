@@ -277,7 +277,7 @@ public actor AnthropicBackend: InferenceBackend {
         if !request.tools.isEmpty {
             body["tools"] = request.tools.enumerated().map { index, tool -> [String: Any] in
                 let schema = (try? JSONSerialization.jsonObject(
-                    with: JSONEncoder().encode(tool.parameters))) as? [String: Any] ?? [:]
+                    with: { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]; return try e.encode(tool.parameters) }())) as? [String: Any] ?? [:]
                 var encoded: [String: Any] = [
                     "name": tool.name,
                     "description": tool.description,

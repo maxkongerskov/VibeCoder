@@ -154,6 +154,31 @@ final class OpenAICompatibleClientTests: XCTestCase {
                        "streaming requests must ask the server for usage stats")
     }
 
+    func testRequestEncodingIsByteStableForPromptCache() throws {
+        let params = ToolSchema.Parameters(
+            properties: [
+                "zeta": .init(type: "string", description: "z"),
+                "alpha": .init(type: "string", description: "a"),
+                "middle": .init(type: "integer", description: "m")
+            ],
+            required: ["zeta", "alpha"])
+        let body = ChatCompletionRequestBody(
+            model: "test",
+            messages: [.init(role: "user", content: "hi")],
+            tools: [.init(function: .init(name: "demo", description: "d", parameters: params))],
+            sampling: .coder)
+        let first = try OpenAICompatibleClient.encodeRequestBody(body)
+        for _ in 0..<8 {
+            XCTAssertEqual(try OpenAICompatibleClient.encodeRequestBody(body), first)
+        }
+        let text = String(decoding: first, as: UTF8.self)
+        let alpha = try XCTUnwrap(text.range(of: "\"alpha\""))
+        let middle = try XCTUnwrap(text.range(of: "\"middle\""))
+        let zeta = try XCTUnwrap(text.range(of: "\"zeta\""))
+        XCTAssertLessThan(alpha.lowerBound, middle.lowerBound)
+        XCTAssertLessThan(middle.lowerBound, zeta.lowerBound)
+    }
+
     func testRequestBodyOmitsStreamOptionsWhenNotStreaming() throws {
         let body = ChatCompletionRequestBody(
             model: "test",

@@ -261,7 +261,7 @@ public actor GoogleGeminiBackend: InferenceBackend {
         if !request.tools.isEmpty {
             let declarations: [[String: Any]] = request.tools.map { tool in
                 let parameters = (try? JSONSerialization.jsonObject(
-                    with: JSONEncoder().encode(tool.parameters))) as? [String: Any] ?? [:]
+                    with: { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]; return try e.encode(tool.parameters) }())) as? [String: Any] ?? [:]
                 return [
                     "name": tool.name,
                     "description": tool.description,
