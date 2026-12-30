@@ -83,6 +83,11 @@ public actor ToolRegistry {
         }
     }
 
+    /// Names currently registered (builtins + dynamic plugin/MCP/Xcode tools).
+    public func toolNames() -> Set<String> {
+        Set(metadata.keys)
+    }
+
     public func registerBuiltins() {
         register(ReadFileTool.self)
         register(WriteFileTool.self)
@@ -218,7 +223,9 @@ public actor ToolRegistry {
         }
         guard let meta = metadata[name] else {
             let available = metadata.keys.sorted().joined(separator: ", ")
-            throw ToolError.unavailable("Unknown tool: \(name). Available: \(available)")
+            let hint = ToolCallRepair.closestName(name, known: Set(metadata.keys), maxDistance: 3)
+                .map { " Did you mean `\($0)`?" } ?? ""
+            throw ToolError.unavailable("Unknown tool: \(name).\(hint) Available: \(available)")
         }
         try await checkPermission(meta: meta, arguments: arguments, context: context)
         let preApplied = applyPreToolDetailed(name: name, arguments: arguments, context: context)

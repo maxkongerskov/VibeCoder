@@ -961,11 +961,21 @@ public actor AgentLoop {
             }
 
             let normalized = streamAccumulator.finalize()
+            let knownToolNames = await ToolRegistry.shared.toolNames()
+            var repairNotes: [String] = []
             let invocations = normalized.toolCalls.map { call in
                 let cid = call.id.isEmpty
                     ? "tool_\(UUID().uuidString.prefix(8))"
                     : call.id
-                return ToolCallInvocation(id: cid, name: call.name, arguments: call.arguments)
+                let repairedName = ToolCallRepair.canonicalToolName(call.name, known: knownToolNames)
+                if repairedName != call.name {
+                    repairNotes.append("Repaired tool name `\(call.name)` → `\(repairedName)`")
+                }
+                let repairedArgs = ToolCallRepair.repairArguments(call.arguments)
+                if repairedArgs.repaired {
+                    repairNotes.append("Repaired malformed arguments for `\(repairedName)`")
+                }
+                return ToolCallInvocation(id: cid, name: repairedName, arguments: repairedArgs.json)
             }
             // Prefer dedicated reasoning channel; else promote <think> tags out
             // of content so history/panel get reasoningContent + clean body.
@@ -990,6 +1000,9 @@ public actor AgentLoop {
             )
             convo.messages.append(assistantMsg)
             await events(.assistantMessage(assistantMsg))
+            for note in repairNotes {
+                await events(.info(note))
+            }
 
             if invocations.isEmpty {
                 // PC6: Deliver mid-turn steers before accepting natural stop.
