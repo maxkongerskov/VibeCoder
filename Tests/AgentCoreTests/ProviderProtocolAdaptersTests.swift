@@ -292,4 +292,41 @@ final class ProviderProtocolAdaptersTests: XCTestCase {
         }
     }
 
+    func testOpenAIResponsesNativeCompactionUsesCompactEndpointAndExtractsSummary() async throws {
+        MockURLProtocol.handler = { req in
+            XCTAssertTrue(req.url?.path.hasSuffix("/responses/compact") ?? false)
+            XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer k")
+            var bodyData = req.httpBody ?? Data()
+            if bodyData.isEmpty, let stream = req.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buffer, maxLength: buffer.count)
+                    if n <= 0 { break }
+                    bodyData.append(buffer, count: n)
+                }
+            }
+            let body = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] ?? [:]
+            XCTAssertEqual(body["model"] as? String, "gpt-5-codex")
+            XCTAssertEqual(body["stream"] as? Bool, false)
+            XCTAssertNil(body["tools"])
+            let response = #"{"output":[{"type":"message","content":[{"type":"output_text","text":"FILE: a.txt\nDECISION: keep summary"}]}]}"#
+            return (200, Data(response.utf8), ["Content-Type": "application/json"])
+        }
+        let backend = OpenAIResponsesBackend(
+            baseURL: URL(string: "http://127.0.0.1:8080/v1")!,
+            apiKey: "k",
+            session: makeSession())
+        let summary = try await backend.compact(request: sampleRequest(modelID: "gpt-5-codex"))
+        XCTAssertEqual(summary, "FILE: a.txt\nDECISION: keep summary")
+
+        let encryptedOnly = #"{"output":[{"type":"reasoning","encrypted_content":"opaque"}]}"#
+        XCTAssertNil(OpenAIResponsesBackend.extractCompactionText(
+            try JSONSerialization.jsonObject(with: Data(encryptedOnly.utf8))))
+        XCTAssertEqual(
+            OpenAIResponsesBackend.extractCompactionText(["summary": "native summary"]),
+            "native summary")
+    }
+
 }

@@ -315,6 +315,81 @@ public actor OpenAIResponsesBackend: InferenceBackend {
         Self.registry.cancel(streamID)
     }
 
+    // MARK: - Native compaction (opt-in)
+
+    /// Ask the Responses API's native compaction endpoint to condense the older
+    /// conversation prefix. The caller owns retention of recent turns and local state;
+    /// on any error the caller falls back to its own summary path.
+    public func compact(request: ChatRequest) async throws -> String {
+        var urlRequest = URLRequest(url: baseURL.appendingPathComponent("responses/compact"))
+        urlRequest.httpMethod = "POST"
+        applyHeaders(&urlRequest)
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: Self.compactionBody(request))
+        let (data, response) = try await session.data(for: urlRequest)
+        try Self.validate(response: response, data: data)
+        let json = try JSONSerialization.jsonObject(with: data)
+        guard let summary = Self.extractCompactionText(json),
+              !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BackendError.decoding("Responses compact response contained no summary text")
+        }
+        return summary.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func compactionBody(_ request: ChatRequest) -> [String: Any] {
+        var body = requestBody(request)
+        body["stream"] = false
+        body.removeValue(forKey: "tools")
+        body.removeValue(forKey: "reasoning")
+        body.removeValue(forKey: "prompt_cache_key")
+        let compactionRule = "Compaction request: preserve the user's objective, requirements, decisions, file paths, commands, errors, verification evidence, blockers, pending tasks and next step. Do not invent anything."
+        if let instructions = body["instructions"] as? String, !instructions.isEmpty {
+            body["instructions"] = instructions + "\n\n" + compactionRule
+        } else {
+            body["instructions"] = compactionRule
+        }
+        return body
+    }
+
+    /// Extract human-readable summary text from either `{ summary/output_text: "..." }`
+    /// or a Responses `output` item array. Encrypted-only payloads return nil so callers
+    /// fall back to the local summary instead of leaking opaque blobs into the prompt.
+    static func extractCompactionText(_ json: Any) -> String? {
+        if let dict = json as? [String: Any] {
+            if let text = dict["summary"] as? String, !text.isEmpty { return text }
+            if let text = dict["output_text"] as? String, !text.isEmpty { return text }
+            if let output = dict["output"] as? [Any] {
+                var pieces: [String] = []
+                func collect(_ value: Any) {
+                    if let text = value as? String {
+                        if !text.isEmpty { pieces.append(text) }
+                        return
+                    }
+                    if let array = value as? [Any] {
+                        for item in array { collect(item) }
+                        return
+                    }
+                    guard let object = value as? [String: Any] else { return }
+                    let type = object["type"] as? String ?? ""
+                    if type.contains("encrypted") || type.contains("reasoning") { return }
+                    if let text = object["text"] as? String, !text.isEmpty {
+                        pieces.append(text)
+                        return
+                    }
+                    for key in ["content", "summary", "output"] {
+                        if let nested = object[key] { collect(nested) }
+                    }
+                }
+                collect(output)
+                let joined = pieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !joined.isEmpty { return joined }
+            }
+            if let text = dict["text"] as? String, !text.isEmpty { return text }
+        }
+        return nil
+    }
+
     // MARK: - Wire encoding
 
     private nonisolated func applyHeaders(_ request: inout URLRequest) {
