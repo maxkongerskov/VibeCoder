@@ -712,33 +712,36 @@ public actor AgentLoop {
             // Pass pre-cached values to avoid redundant I/O every iteration.
             // Use activeMessages (from compaction boundary onward) so the model
             // only sees the compacted context, while the UI preserves all messages.
-            let composed: (prompt: String, tokens: Int)
-            if var cached = cachedSystemPrompt {
-                if !pendingNudges.isEmpty {
-                    let suffix = pendingNudges.joined(separator: "\n\n")
-                    cached.prompt += "\n\n" + suffix
-                    cached.tokens += TokenEstimator.estimate(suffix)
-                    cachedSystemPrompt = cached
-                }
-                pendingNudges = []
-                composed = cached
-            } else {
-                let fresh = AgentSystemPromptComposer.compose(
+            if cachedSystemPrompt == nil {
+                cachedSystemPrompt = AgentSystemPromptComposer.compose(
                     .init(
                         conversation: convo,
                         config: config,
                         model: model,
-                        nudges: pendingNudges,
+                        nudges: [],
                         messages: convo.activeMessages,
                         cachedInstructions: cachedInstructions,
                         cachedMemory: cachedMemory,
                         cachedAgentsMd: cachedAgentsMd,
                         cachedSkillsIndex: cachedSkillsIndex))
-                pendingNudges = []
-                cachedSystemPrompt = fresh
-                composed = fresh
             }
-            let (systemPrompt, systemPromptTokens) = composed
+            let baseSystemPrompt = cachedSystemPrompt ?? (prompt: "", tokens: 0)
+            let systemPrompt: String
+            let systemPromptTokens: Int
+            if pendingNudges.isEmpty {
+                systemPrompt = baseSystemPrompt.prompt
+                systemPromptTokens = baseSystemPrompt.tokens
+            } else {
+                // Nudges are transient for this iteration only (tests rely on
+                // cadence reminders not persisting into later iterations);
+                // append them to the stable base so the prefix stays cached.
+                let suffix = pendingNudges.joined(separator: "\n\n")
+                systemPrompt = baseSystemPrompt.prompt.isEmpty
+                    ? suffix
+                    : baseSystemPrompt.prompt + "\n\n" + suffix
+                systemPromptTokens = baseSystemPrompt.tokens + TokenEstimator.estimate(suffix)
+                pendingNudges = []
+            }
             var requestMessages: [ChatMessage] = []
             // Chat mode (and any empty compose) must not send role=system with
             // empty/null content — several local servers stall or 400 on that.
