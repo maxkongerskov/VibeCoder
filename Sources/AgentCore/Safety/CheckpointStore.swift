@@ -193,9 +193,10 @@ public actor CheckpointStore {
     @discardableResult
     public func beginTurn(
         conversationID: UUID,
-        projectRoot: URL? = nil
+        projectRoot: URL? = nil,
+        turnID requestedTurnID: UUID? = nil
     ) -> UUID {
-        let turnID = UUID()
+        let turnID = requestedTurnID ?? UUID()
         let turn = TurnCheckpoint(id: turnID, conversationID: conversationID)
         turns[turnID] = turn
         snapshotted[turnID] = []
@@ -270,6 +271,31 @@ public actor CheckpointStore {
             snapshotPath(url, turnID: turnID, conversationID: convoID)
         }
         return persistenceByTurn[turnID]
+    }
+
+    /// Record a path that did not exist before a shell command created it, so
+    /// restoring the turn removes it. Existing files were captured beforehand via
+    /// `snapshotPath`; this is the tombstone half of full-workspace shell rewind.
+    public func recordCreatedPath(_ path: String, conversationID: UUID) {
+        let turnID = activeTurnByConversation[conversationID]
+            ?? beginTurn(conversationID: conversationID)
+        let abs = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        var seen = snapshotted[turnID] ?? []
+        guard seen.insert(abs).inserted else { return }
+        snapshotted[turnID] = seen
+        guard var turn = turns[turnID] else { return }
+        if turn.files.contains(where: { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path == abs }) {
+            return
+        }
+        turn.files.append(FileCheckpoint(
+            path: abs,
+            existed: false,
+            content: "",
+            isDirectory: false,
+            skipped: false
+        ))
+        turns[turnID] = turn
+        _ = persist(turn)
     }
 
     /// Snapshot a single absolute path into the active turn (first write wins).

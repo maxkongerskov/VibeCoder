@@ -98,7 +98,8 @@ public struct RunShellTool: Tool {
             arguments: launch.arguments,
             workingDirectory: cwd,
             timeout: timeout,
-            shouldCancel: { Task.isCancelled }
+            shouldCancel: { Task.isCancelled },
+            cancellationNote: { AgentCancellation.shellNote(for: context.conversationID) }
         )
         var combined = result.stdout
         if !result.stderr.isEmpty {
@@ -116,7 +117,7 @@ public struct RunShellTool: Tool {
         }
         header += "[exit \(result.exitCode)]\n"
         let cancelled = result.exitCode == 130
-            || combined.contains("[cancelled by user")
+            || AgentCancellation.shellNoteContainsCancelled(combined)
         var body = header + combined
         if GitHubPRStatusPolicy.shouldAnnotateShellCommand(command) {
             body = GitHubPRStatusPolicy.decorateIfMerged(body)

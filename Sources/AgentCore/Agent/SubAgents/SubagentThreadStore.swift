@@ -170,7 +170,7 @@ public enum SubagentThreadBuilder {
         let lower = trimmed.lowercased()
         if lower.hasPrefix("tool error") { return true }
         if lower.hasPrefix("skipped:") { return true }
-        if lower.hasPrefix("cancelled by user") { return true }
+        if lower.hasPrefix("cancelled") { return true }
         if lower.contains("is not available to this sub-agent") { return true }
         return false
     }

@@ -448,7 +448,7 @@ public actor ToolRegistry {
                     // C2-O1: cooperative cancel for RO batch children.
                     if Task.isCancelled {
                         return (item.index, ToolResult(
-                            content: "Cancelled by user before execution.",
+                            content: AgentCancellation.beforeExecutionMessage(for: context.conversationID),
                             isError: true))
                     }
                     let result = await item.run()
@@ -471,7 +471,7 @@ public actor ToolRegistry {
             if Task.isCancelled {
                 for i in 0..<results.count where !completed.contains(i) {
                     results[i] = ToolResult(
-                        content: "Cancelled by user before execution.",
+                        content: AgentCancellation.beforeExecutionMessage(for: context.conversationID),
                         isError: true)
                 }
             }

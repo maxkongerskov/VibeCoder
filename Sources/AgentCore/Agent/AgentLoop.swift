@@ -127,6 +127,11 @@ public actor AgentLoop {
         /// explicit cache routing (e.g. OpenAI Responses `prompt_cache_key`).
         public var promptCacheKey: String?
 
+        /// Optional host-assigned checkpoint turn id. When supplied the
+        /// per-turn CheckpointStore entry uses this id, letting the host tie
+        /// file checkpoints to its own transcript turn for rewind.
+        public var checkpointTurnID: UUID?
+
         /// Goal-driven mode: when non-nil, the loop wraps each turn in
         /// goal orchestration (stall detection, cap enforcement, premature-
         /// stop defeat). The model's `halt` decisions are routed through
@@ -182,6 +187,7 @@ public actor AgentLoop {
                     mcpServers: [MCPServerConfig] = [],
                     thinking: ThinkingRequestConfig? = nil,
                     promptCacheKey: String? = nil,
+                    checkpointTurnID: UUID? = nil,
                     goalDescription: String? = nil,
                     goalSeedAttemptCount: Int = 0,
                     goalSeedLastFingerprint: String? = nil,
@@ -213,6 +219,7 @@ public actor AgentLoop {
             self.mcpServers = mcpServers
             self.thinking = thinking
             self.promptCacheKey = promptCacheKey
+            self.checkpointTurnID = checkpointTurnID
             self.goalDescription = goalDescription
             self.goalSeedAttemptCount = goalSeedAttemptCount
             self.goalSeedLastFingerprint = goalSeedLastFingerprint
@@ -440,7 +447,8 @@ public actor AgentLoop {
         // snapshot pre-state; /rewind and restore_checkpoint restore it.
         _ = await CheckpointStore.shared.beginTurn(
             conversationID: convo.id,
-            projectRoot: convo.projectRoot
+            projectRoot: convo.projectRoot,
+            turnID: config.checkpointTurnID
         )
 
         var iteration = 0
@@ -1321,7 +1329,7 @@ public actor AgentLoop {
             while dispatchIndex < invocations.count && !cancelledMidDispatch {
                 if Task.isCancelled {
                     for remaining in invocations[dispatchIndex...] {
-                        let result = ToolResult(content: "Cancelled by user before execution.", isError: true)
+                        let result = ToolResult(content: AgentCancellation.beforeExecutionMessage(for: context.conversationID), isError: true)
                         convo.messages.append(.init(role: .tool, content: result.content, toolCallID: remaining.id))
                         await events(.toolResult(invocation: remaining, result: result))
                     }
@@ -1374,7 +1382,7 @@ public actor AgentLoop {
                 // Parallel `task` fan-out: consecutive `task` calls, max 10.
                 if Task.isCancelled {
                     for remaining in invocations[dispatchIndex...] {
-                        let result = ToolResult(content: "Cancelled by user before execution.", isError: true)
+                        let result = ToolResult(content: AgentCancellation.beforeExecutionMessage(for: context.conversationID), isError: true)
                         convo.messages.append(.init(role: .tool, content: result.content, toolCallID: remaining.id))
                         await events(.toolResult(invocation: remaining, result: result))
                     }
@@ -1408,7 +1416,7 @@ public actor AgentLoop {
                     // Cancel between serial mutators so Stop does not run remaining edits.
                     if Task.isCancelled {
                         for remaining in invocations[dispatchIndex...] {
-                            let result = ToolResult(content: "Cancelled by user before execution.", isError: true)
+                            let result = ToolResult(content: AgentCancellation.beforeExecutionMessage(for: context.conversationID), isError: true)
                             convo.messages.append(.init(role: .tool, content: result.content, toolCallID: remaining.id))
                             await events(.toolResult(invocation: remaining, result: result))
                         }

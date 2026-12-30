@@ -197,6 +197,7 @@ public enum SubAgentRunner {
         onStream: (@Sendable (StreamEvent) async -> Void)? = nil
     ) async -> RunResult {
 
+        let cancelMessage = AgentCancellation.beforeExecutionMessage(for: parentConversationID)
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty else {
             return errorResult(message: "Error: `prompt` is required.")
@@ -583,7 +584,7 @@ public enum SubAgentRunner {
                     let remaining = Array(invocations[dispatchIndex...])
                     closeToolCalls(
                         remaining,
-                        reason: "Cancelled by user before execution.",
+                        reason: cancelMessage,
                         convo: &convo)
                     await publishThread(
                         jobID: jobID, convo, persist: persist,
@@ -644,7 +645,7 @@ public enum SubAgentRunner {
                             if !remaining.isEmpty {
                                 closeToolCalls(
                                     remaining,
-                                    reason: "Cancelled by user before execution.",
+                                    reason: cancelMessage,
                                     convo: &convo)
                                 await publishThread(
                         jobID: jobID, convo, persist: persist,
@@ -742,7 +743,7 @@ public enum SubAgentRunner {
                     if !remaining.isEmpty {
                         closeToolCalls(
                             remaining,
-                            reason: "Cancelled by user before execution.",
+                            reason: cancelMessage,
                             convo: &convo)
                         await publishThread(
                         jobID: jobID, convo, persist: persist,
@@ -945,7 +946,8 @@ public enum SubAgentRunner {
                         // Propagate cancel into the tool task so Process tools
                         // see Task.isCancelled and ShellRunner kills the group.
                         return ToolResult(
-                            content: "Cancelled by user before/during execution.",
+                            content: AgentCancellation.beforeExecutionMessage(for: context.conversationID)
+                                .replacingOccurrences(of: " before execution.", with: " before/during execution."),
                             isError: true)
                     }
                     try await Task.sleep(nanoseconds: 40_000_000)
@@ -956,7 +958,7 @@ public enum SubAgentRunner {
             group.cancelAll()
             // If cancel marker arrived first, still try to collect tool result
             // briefly — often the process is already terminating.
-            if first.isError, first.content.contains("Cancelled by user") {
+            if first.isError, first.content.lowercased().hasPrefix("cancelled") {
                 if let second = try? await group.next() {
                     return second
                 }

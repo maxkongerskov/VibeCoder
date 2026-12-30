@@ -34,7 +34,8 @@ public enum ShellRunner {
                            arguments: [String],
                            workingDirectory: URL? = nil,
                            timeout: TimeInterval = 60,
-                           shouldCancel: (() -> Bool)? = nil) -> ShellResult {
+                           shouldCancel: (() -> Bool)? = nil,
+                           cancellationNote: (() -> String)? = nil) -> ShellResult {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
@@ -101,10 +102,10 @@ public enum ShellRunner {
         // (A global-queue watchdog cannot see Task.isCancelled of the
         // agent turn — cancel must be checked here.)
         let deadline = Date().addingTimeInterval(timeout)
-        var userCancelled = false
+        var cancelled = false
         while proc.isRunning {
             if let shouldCancel, shouldCancel() {
-                userCancelled = true
+                cancelled = true
                 Self.terminateProcessGroup(proc)
                 break
             }
@@ -123,14 +124,15 @@ public enum ShellRunner {
         // than hanging forever.
         _ = drained.wait(timeout: .now() + 10)
         var stderr = String(data: stderrBox.value, encoding: .utf8) ?? ""
-        if userCancelled {
-            let note = "\n[cancelled by user — process terminated]"
+        if cancelled {
+            let reason = cancellationNote?() ?? "[cancelled because the turn was interrupted — process terminated]"
+            let note = "\n" + reason
             stderr = stderr.isEmpty ? note.trimmingCharacters(in: .newlines) : stderr + note
         }
         return ShellResult(
             stdout: String(data: stdoutBox.value, encoding: .utf8) ?? "",
             stderr: stderr,
-            exitCode: userCancelled ? 130 : proc.terminationStatus
+            exitCode: cancelled ? 130 : proc.terminationStatus
         )
     }
 
