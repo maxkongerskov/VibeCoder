@@ -78,6 +78,41 @@ final class AgentLoopFixesTests: XCTestCase {
                        "system prompt must not reference bare grep tool name")
     }
 
+    /// Prompt caching: the harnessed system prompt and tool list must stay
+    /// byte-for-byte identical across iterations while the context window is
+    /// comfortably under budget, so local servers reuse the cached prefix
+    /// instead of re-prefilling the whole system+tools block every step.
+    func testSystemPromptAndToolsStayStableAcrossIterationsForPromptCaching() async throws {
+        await ToolRegistry.shared.registerBuiltins()
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agentos-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let mutate: [ChatChunk] = [
+            .toolCallDelta(
+                index: 0, id: "w1", name: "write_file",
+                argumentsAppend: #"{"path":"cache.txt","content":"stable"}"#),
+            .done(finishReason: "tool_calls"),
+        ]
+        let backend = ScriptedBackend(turns: [mutate, finishingTurn])
+        let loop = AgentLoop(
+            backend: backend,
+            model: ModelDescriptor(
+                id: "cache-model", displayName: "Cache", backend: .lmStudio,
+                contextLength: 100_000),
+            config: .init(verifyEdits: false, contextBudgetTokens: 80_000))
+        _ = try await loop.run(
+            userMessage: "write cache.txt",
+            conversation: Conversation(projectRoot: tmp)) { _ in }
+        let requests = backend.capturedRequests
+        XCTAssertGreaterThanOrEqual(requests.count, 2)
+        let system0 = requests[0].messages.first(where: { $0.role == .system })?.content
+        let system1 = requests[1].messages.first(where: { $0.role == .system })?.content
+        XCTAssertEqual(system0, system1, "system prompt must be stable across iterations")
+        XCTAssertEqual(requests[0].tools.map(\.name), requests[1].tools.map(\.name),
+                       "tool schemas must stay stable when the context is not under pressure")
+    }
+
     /// Wave B S5 read-before-edit: overwrite of an existing file without a
     /// prior `read_file` must fail closed (tool error) and must NOT run
     /// BuildGuard (no successful mutation).

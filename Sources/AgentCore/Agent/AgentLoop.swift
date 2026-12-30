@@ -591,6 +591,13 @@ public actor AgentLoop {
             mcpServerPool = nil
             _ = mcpPoolIsSessionShared
         }
+        // Prompt-cache stability: the harnessed system prompt is composed once
+        // per turn and reused byte-for-byte across iterations. The dynamic
+        // context-usage line used to change on every iteration, invalidating
+        // the server's prompt cache for the whole system+tools prefix every
+        // step. Deferred nudges are appended to the cached prompt as they
+        // arrive and then remain stable for the rest of the turn.
+        var cachedSystemPrompt: (prompt: String, tokens: Int)?
 
         while iteration < config.maxIterations {
             if Task.isCancelled {
@@ -668,21 +675,35 @@ public actor AgentLoop {
             // rest are only included if the model already used them this turn.
             // User MCP tools stay available for the whole turn (not pruned).
             // Unlocked deferred tools stay available for the rest of the turn.
+            // Context-pressure gate: pruning tool schemas changes the tools
+            // block, which invalidates the whole prompt prefix cache. Only
+            // prune when the window is actually under pressure (or no budget
+            // is known, matching the previous always-prune behavior).
             if iteration > 1 && !config.rawMode {
-                let alwaysRelevant = toolClassification.alwaysRelevant
-                // `PartialRangeFrom` requires lowerBound <= endIndex.
-                let scanFrom = min(max(turnStartIndex, 0), convo.messages.count)
-                let usedThisTurn = Set(
-                    convo.messages[scanFrom...]
-                        .flatMap { $0.toolCalls }
-                        .map { $0.name }
-                )
-                let unlocked = Set(convo.unlockedDeferredTools)
-                allTools = allTools.filter { schema in
-                    alwaysRelevant.contains(schema.name)
-                        || usedThisTurn.contains(schema.name)
-                        || mcpToolNames.contains(schema.name)
-                        || unlocked.contains(schema.name)
+                let estimated = ChatLoop.estimateTotalTokens(
+                    systemPromptTokens: cachedSystemPrompt?.tokens ?? 0,
+                    messages: convo.activeMessages)
+                let budget = config.contextBudgetTokens ?? model.contextLength
+                let underPressure: Bool = {
+                    guard let budget, budget > 0 else { return true }
+                    return estimated > (budget * 60) / 100
+                }()
+                if underPressure {
+                    let alwaysRelevant = toolClassification.alwaysRelevant
+                    // `PartialRangeFrom` requires lowerBound <= endIndex.
+                    let scanFrom = min(max(turnStartIndex, 0), convo.messages.count)
+                    let usedThisTurn = Set(
+                        convo.messages[scanFrom...]
+                            .flatMap { $0.toolCalls }
+                            .map { $0.name }
+                    )
+                    let unlocked = Set(convo.unlockedDeferredTools)
+                    allTools = allTools.filter { schema in
+                        alwaysRelevant.contains(schema.name)
+                            || usedThisTurn.contains(schema.name)
+                            || mcpToolNames.contains(schema.name)
+                            || unlocked.contains(schema.name)
+                    }
                 }
             }
             let tools = allTools
@@ -691,18 +712,33 @@ public actor AgentLoop {
             // Pass pre-cached values to avoid redundant I/O every iteration.
             // Use activeMessages (from compaction boundary onward) so the model
             // only sees the compacted context, while the UI preserves all messages.
-            let (systemPrompt, systemPromptTokens) = AgentSystemPromptComposer.compose(
-                .init(
-                    conversation: convo,
-                    config: config,
-                    model: model,
-                    nudges: pendingNudges,
-                    messages: convo.activeMessages,
-                    cachedInstructions: cachedInstructions,
-                    cachedMemory: cachedMemory,
-                    cachedAgentsMd: cachedAgentsMd,
-                    cachedSkillsIndex: cachedSkillsIndex))
-            pendingNudges = []
+            let composed: (prompt: String, tokens: Int)
+            if var cached = cachedSystemPrompt {
+                if !pendingNudges.isEmpty {
+                    let suffix = pendingNudges.joined(separator: "\n\n")
+                    cached.prompt += "\n\n" + suffix
+                    cached.tokens += TokenEstimator.estimate(suffix)
+                    cachedSystemPrompt = cached
+                }
+                pendingNudges = []
+                composed = cached
+            } else {
+                let fresh = AgentSystemPromptComposer.compose(
+                    .init(
+                        conversation: convo,
+                        config: config,
+                        model: model,
+                        nudges: pendingNudges,
+                        messages: convo.activeMessages,
+                        cachedInstructions: cachedInstructions,
+                        cachedMemory: cachedMemory,
+                        cachedAgentsMd: cachedAgentsMd,
+                        cachedSkillsIndex: cachedSkillsIndex))
+                pendingNudges = []
+                cachedSystemPrompt = fresh
+                composed = fresh
+            }
+            let (systemPrompt, systemPromptTokens) = composed
             var requestMessages: [ChatMessage] = []
             // Chat mode (and any empty compose) must not send role=system with
             // empty/null content — several local servers stall or 400 on that.
