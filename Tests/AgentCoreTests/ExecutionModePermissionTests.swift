@@ -178,5 +178,12 @@ final class ExecutionModePermissionTests: XCTestCase {
             arguments: writeArgs,
             context: yolo)
         if case .allow = blocked { XCTFail("legacy yolo must stay confined") }
+
+        // Tool bodies also honor explicit Full access (not only the authorization gate).
+        let result = try await ToolRegistry.shared.execute(
+            name: "write_file", arguments: writeArgs, context: ctx)
+        XCTAssertFalse(result.isError, result.content)
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "full-access-ok")
+        try? FileManager.default.removeItem(at: outside)
     }
 }

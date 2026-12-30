@@ -139,6 +139,7 @@ public enum PathConfinement {
         resolved: URL,
         context: ToolContext
     ) throws {
+        if context.executionMode == .full { return }
         if isInsideWorkspace(resolved, context: context) { return }
         let projectKey = RememberedGrants.projectKey(from: context)
         if RememberedGrants.allowsPath(
@@ -160,6 +161,7 @@ public enum PathConfinement {
         resolved: URL,
         context: ToolContext
     ) async throws {
+        if context.executionMode == .full { return }
         if isInsideWorkspace(resolved, context: context) { return }
         let projectKey = RememberedGrants.projectKey(from: context)
         var grants = context.authorization.remembered
