@@ -591,6 +591,7 @@ public actor AgentLoop {
                 await InterjectionBuffer.shared.clear(conversationId: convo.id)
                 // Grok dream consolidation (best-effort)
                 // Wave C: flush session log so dream has fuel; always turnEnd.
+                VerificationLedger.finalizeStatus(conversation: &convo, outcome: .interrupted)
                 await Self.captureEndOfTurnMemory(memoryBackend, conversation: convo, dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
                 await ExtensionRegistry.shared.turnEnd(conversation: convo, reason: "cancelled")
                 await events(.finished(reason: "cancelled"))
@@ -951,6 +952,7 @@ public actor AgentLoop {
                     await events(.assistantMessage(partial))
                 }
                 await InterjectionBuffer.shared.clear(conversationId: convo.id)
+                VerificationLedger.finalizeStatus(conversation: &convo, outcome: .interrupted)
                 // Grok dream consolidation (best-effort)
                 // Wave C: flush session log so dream has fuel; always turnEnd.
                 await Self.captureEndOfTurnMemory(memoryBackend, conversation: convo, dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
@@ -988,9 +990,20 @@ public actor AgentLoop {
                     content: thinkingSource,
                     thinkingDurationSeconds: thinkingDurationSeconds
                 )
-            let displayContent = normalized.usedInlineFallback
+            var displayContent = normalized.usedInlineFallback
                 ? normalized.content
                 : taggedBody
+            let unsupportedClaimBeforeSanitize = invocations.isEmpty
+                && VerificationLedger.hasUnsupportedClaim(
+                    content: displayContent,
+                    state: convo.verification)
+            if unsupportedClaimBeforeSanitize {
+                displayContent = VerificationLedger.sanitizeUnsupportedClaim(
+                    displayContent,
+                    state: convo.verification)
+            }
+            let needsEvidenceGate = convo.verification?.hasPending == true
+                || unsupportedClaimBeforeSanitize
             let assistantMsg = ChatMessage(
                 role: .assistant,
                 content: displayContent,
@@ -1064,6 +1077,23 @@ public actor AgentLoop {
                     }
                     if case let .forceContinue(nudge, _) = EditVerifyPolicy().evaluate(finishSnapshot) {
                         if let nudge { pendingNudges.append(nudge) }
+                        editVerifyForceCount += 1
+                        continue
+                    }
+                    // Evidence-based gate: pending edited files or an unsupported
+                    // "tests/build passed" claim get a bounded verification nudge
+                    // with a concrete suggested check. This also catches unrelated
+                    // reads and restarted sessions where turn-local heuristics fail.
+                    if needsEvidenceGate, editVerifyForceCount < 2 {
+                        var nudge = editVerifyForceCount > 0
+                            ? ChatLoop.verifyEditsNudgeEscalated
+                            : ChatLoop.verifyEditsNudge
+                        if let suggestion = VerificationLedger.suggestedVerificationCommand(
+                            projectRoot: convo.projectRoot,
+                            pendingFiles: convo.verification?.pendingFiles ?? []) {
+                            nudge += "\n\nSuggested verification command: `\(suggestion)`."
+                        }
+                        pendingNudges.append(nudge)
                         editVerifyForceCount += 1
                         continue
                     }
@@ -1150,6 +1180,7 @@ public actor AgentLoop {
                     continue
                 }
                 stopHookAlreadyFired = true
+                VerificationLedger.finalizeStatus(conversation: &convo)
                 // Grok dream consolidation (best-effort)
                 // Wave C: flush session log so dream has fuel; always turnEnd.
                 await Self.captureEndOfTurnMemory(memoryBackend, conversation: convo, dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
@@ -1396,6 +1427,7 @@ public actor AgentLoop {
             }
             if cancelledMidDispatch {
                 await InterjectionBuffer.shared.clear(conversationId: convo.id)
+                VerificationLedger.finalizeStatus(conversation: &convo, outcome: .interrupted)
                 // Grok dream consolidation (best-effort)
                 // Wave C: flush session log so dream has fuel; always turnEnd.
                 await Self.captureEndOfTurnMemory(memoryBackend, conversation: convo, dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
@@ -1476,6 +1508,7 @@ public actor AgentLoop {
             // Stop after tools before expensive BuildGuard / next iteration.
             if Task.isCancelled {
                 await InterjectionBuffer.shared.clear(conversationId: convo.id)
+                VerificationLedger.finalizeStatus(conversation: &convo, outcome: .interrupted)
                 await Self.captureEndOfTurnMemory(
                     memoryBackend, conversation: convo,
                     dreamEnabled: config.dreamEnabled, consolidator: dreamConsolidator)
@@ -1497,6 +1530,9 @@ public actor AgentLoop {
                     switch buildOutcome {
                     case .failed(let log):
                         lastBuildGuardFailed = true
+                        var v = convo.verification ?? VerificationState()
+                        v.recordCheck(.build, passed: false, toolCallID: "buildguard")
+                        convo.verification = v
                         // User-role system reminder — never an unpaired `.tool` row.
                         convo.messages.append(.init(
                             role: .user,
@@ -1509,6 +1545,9 @@ public actor AgentLoop {
                     case .passed:
                         lastBuildGuardFailed = false
                         hasBuildGuardPass = true
+                        var v = convo.verification ?? VerificationState()
+                        v.recordCheck(.build, passed: true, toolCallID: "buildguard")
+                        convo.verification = v
                         // Inject success as a user-role system reminder so (1) the model
                         // knows the project compiles, (2) editAlreadyVerifiedThisTurn
                         // sees the success marker, without breaking OpenAI tool pairing.
@@ -1902,6 +1941,37 @@ public actor AgentLoop {
             bytes: result.content.utf8.count)
         convo.messages.append(.toolResult(result, callID: inv.id))
         await events(.toolResult(invocation: inv, result: result))
+
+        // Verification ledger: mutations advance revisions/invalidate old evidence;
+        // successful related reads/checks record evidence. Persisted on Conversation.
+        var verification = convo.verification ?? VerificationState()
+        let verifyingWorkingDirectory = context.workingDirectory
+        let toolArgs = ChatLoop.parseToolArgs(inv.arguments)
+        if !result.mutatedPaths.isEmpty, !result.isError {
+            let paths = result.mutatedPaths.map {
+                VerificationLedger.normalizedPath($0, workingDirectory: verifyingWorkingDirectory)
+            }
+            verification.recordMutation(paths: paths, toolCallID: inv.id)
+        } else if inv.name == "read_file" || inv.name == "read_file_range" {
+            if let rawPath = (toolArgs["path"] as? String) ?? (toolArgs["file_path"] as? String) {
+                let path = VerificationLedger.normalizedPath(rawPath, workingDirectory: verifyingWorkingDirectory)
+                verification.recordRead(path: path, toolCallID: inv.id, passed: !result.isError)
+            }
+        } else if inv.name == "project_diagnostics" {
+            let lower = result.content.lowercased()
+            let passed = !result.isError && !lower.contains("error ts") && !lower.contains("error:")
+            verification.recordCheck(.diagnostics, passed: passed, toolCallID: inv.id)
+        } else if inv.name == "xcode_build" {
+            verification.recordCheck(.build, passed: !result.isError, toolCallID: inv.id)
+        } else if inv.name == "git_diff" {
+            verification.recordCheck(.diff, passed: !result.isError, toolCallID: inv.id)
+        } else if inv.name == "run_shell" {
+            if let command = toolArgs["command"] as? String,
+               let kind = VerificationLedger.classifyShellCommand(command) {
+                verification.recordCheck(kind, passed: !result.isError, toolCallID: inv.id)
+            }
+        }
+        convo.verification = verification
 
         if !result.isError {
             context = Self.contextApplyingToolExtras(context, extras: result.extras)

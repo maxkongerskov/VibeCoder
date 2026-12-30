@@ -121,6 +121,10 @@ public struct Conversation: Codable, Identifiable, Sendable {
     /// Set by manual /compact; additive Codable, default nil.
     public var compactionBoundaryMessageId: UUID?
 
+    /// Structured verification record (evidence, revisions, pending checks).
+    /// Additive Codable: older conversations decode nil and start a fresh ledger.
+    public var verification: VerificationState?
+
     public init(id: UUID = UUID(),
                 title: String = "New conversation",
                 createdAt: Date = Date(),
@@ -141,7 +145,8 @@ public struct Conversation: Codable, Identifiable, Sendable {
                 stickyContextPins: [StickyContextPinRecord] = [],
                 sessionReadPaths: Set<String> = [],
                 pendingPostCompactRestoration: Bool = false,
-                compactionBoundaryMessageId: UUID? = nil) {
+                compactionBoundaryMessageId: UUID? = nil,
+                verification: VerificationState? = nil) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
@@ -163,6 +168,7 @@ public struct Conversation: Codable, Identifiable, Sendable {
         self.sessionReadPaths = sessionReadPaths
         self.pendingPostCompactRestoration = pendingPostCompactRestoration
         self.compactionBoundaryMessageId = compactionBoundaryMessageId
+        self.verification = verification
     }
 
     enum CodingKeys: String, CodingKey {
@@ -171,7 +177,7 @@ public struct Conversation: Codable, Identifiable, Sendable {
              samplingOverride, unlockedDeferredTools,
              pinned, archived, orchestratorBriefs, railUserPreference,
              attachedSkillIds, stickyContextPins, sessionReadPaths,
-             pendingPostCompactRestoration, compactionBoundaryMessageId
+             pendingPostCompactRestoration, compactionBoundaryMessageId, verification
     }
 
     public init(from decoder: Decoder) throws {
@@ -201,6 +207,7 @@ public struct Conversation: Codable, Identifiable, Sendable {
         self.sessionReadPaths = try c.decodeIfPresent(Set<String>.self, forKey: .sessionReadPaths) ?? []
         self.pendingPostCompactRestoration = try c.decodeIfPresent(Bool.self, forKey: .pendingPostCompactRestoration) ?? false
         self.compactionBoundaryMessageId = try c.decodeIfPresent(UUID.self, forKey: .compactionBoundaryMessageId)
+        self.verification = try c.decodeIfPresent(VerificationState.self, forKey: .verification)
     }
 
     /// Returns the "active" messages for model context: from the compaction
