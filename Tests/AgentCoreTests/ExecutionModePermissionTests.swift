@@ -145,7 +145,7 @@ final class ExecutionModePermissionTests: XCTestCase {
         XCTAssertEqual(ExecutionMode.edit.next(), .yolo)
         XCTAssertEqual(ExecutionMode.yolo.next(), .plan)
     }
-    func testExplicitFullModeAllowsOutsideWorkspaceWritesAndDangerousCommands() throws {
+    func testExplicitFullModeAllowsOutsideWorkspaceWritesAndDangerousCommands() async throws {
         let root = projectRoot.appendingPathComponent("full-root-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
