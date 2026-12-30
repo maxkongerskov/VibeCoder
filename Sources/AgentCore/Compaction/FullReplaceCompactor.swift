@@ -140,26 +140,61 @@ public enum FullReplaceCompactor {
         return Double(used) >= Double(budgetTokens) * thresholdFraction
     }
 
+    /// Index of the first recent message to keep verbatim. Prefers a token budget
+    /// (`keepRecentTokens`) when the conversation exceeds it, otherwise keeps `keepRecent`
+    /// messages. Never starts the kept suffix on a tool result (would orphan its call).
+    public static func safeCutIndex(
+        _ messages: [ChatMessage],
+        keepRecent: Int = 6,
+        keepRecentTokens: Int? = nil
+    ) -> Int {
+        let n = messages.count
+        guard n > 1 else { return 0 }
+        if let keepRecentTokens, keepRecentTokens > 0 {
+            let costs = messages.map {
+                ChatLoop.estimateTotalTokens(systemPromptTokens: 0, messages: [$0])
+            }
+            var tokens = 0
+            var cut = n
+            while cut > 0 {
+                let next = costs[cut - 1]
+                if tokens > 0 && tokens + next > keepRecentTokens { break }
+                tokens += next
+                cut -= 1
+            }
+            // Everything fits in the retention budget: fall back to message count so an
+            // explicit compaction of a short history still drops older turns cleanly.
+            if cut > 0 && cut < n {
+                while cut > 0 && cut < n && messages[cut].role == .tool { cut -= 1 }
+                if cut > 0 { return cut }
+            }
+        }
+        var cut = max(0, n - keepRecent)
+        while cut > 0 && cut < n && messages[cut].role == .tool { cut -= 1 }
+        return cut
+    }
+
     public static func compact(
         _ messages: [ChatMessage],
         systemPromptTokens: Int,
         budgetTokens: Int,
         keepRecent: Int = 6,
+        keepRecentTokens: Int? = nil,
         summarizer: (any HistorySummarizing)? = nil
     ) async -> FullReplaceResult {
-        guard messages.count > keepRecent + 1 else {
+        let minCount = keepRecentTokens == nil ? keepRecent + 1 : 2
+        guard messages.count > minCount else {
             return FullReplaceResult(
                 messages: messages, summary: "", droppedCount: 0, durableNote: "")
         }
-        // Find a cut that doesn't split tool_calls from results
-        var cut = max(0, messages.count - keepRecent)
-        while cut > 0 && cut < messages.count {
-            let m = messages[cut]
-            if m.role == .tool { cut -= 1; continue }
-            break
-        }
+        // Find a cut that doesn't split tool_calls from results. Token retention wins when
+        // supplied; otherwise legacy message-count retention.
+        let cut = safeCutIndex(
+            messages,
+            keepRecent: keepRecent,
+            keepRecentTokens: keepRecentTokens)
         // No safe prefix to drop — do not inject an empty carrier (would bloat wire).
-        guard cut > 0 else {
+        guard cut > 0 && cut < messages.count else {
             return FullReplaceResult(
                 messages: messages, summary: "", droppedCount: 0, durableNote: "")
         }
