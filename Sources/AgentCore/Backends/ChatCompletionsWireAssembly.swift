@@ -14,7 +14,8 @@ extension ChatCompletionRequestBody {
     /// tool `name` and a llama.cpp-safe tail (at most one trailing assistant).
     public static func assembledWireMessages(
         from messages: [ChatMessage],
-        emptyTextAsEmptyString: Bool = false
+        emptyTextAsEmptyString: Bool = false,
+        compatibility: OpenAICompatibility = .default
     ) -> [WireMessage] {
         var nameByCallID: [String: String] = [:]
         for msg in messages where msg.role == .assistant {
@@ -23,7 +24,10 @@ extension ChatCompletionRequestBody {
             }
         }
         let raw: [WireMessage] = messages.map { msg in
-            let base = WireMessage.from(msg, emptyTextAsEmptyString: emptyTextAsEmptyString)
+            let base = WireMessage.from(
+                msg,
+                emptyTextAsEmptyString: emptyTextAsEmptyString,
+                compatibility: compatibility)
             guard msg.role == .tool else { return base }
             let toolName = msg.toolCallID.flatMap { nameByCallID[$0] }
             return WireMessage(
@@ -34,7 +38,19 @@ extension ChatCompletionRequestBody {
                 name: toolName
             )
         }
-        return collapsingTrailingAssistants(raw)
+        var wire = raw
+        if compatibility.requireAssistantAfterTool {
+            var expanded: [WireMessage] = []
+            expanded.reserveCapacity(wire.count + 1)
+            for message in wire {
+                if message.role == "user", expanded.last?.role == "tool" {
+                    expanded.append(WireMessage(role: "assistant", content: ""))
+                }
+                expanded.append(message)
+            }
+            wire = expanded
+        }
+        return collapsingTrailingAssistants(wire)
     }
 
     /// llama.cpp: at most one `assistant` at the end of `messages`.
@@ -63,7 +79,12 @@ extension ChatCompletionRequestBody {
             content: content,
             toolCalls: b.toolCalls ?? a.toolCalls,
             toolCallId: b.toolCallId ?? a.toolCallId,
-            name: b.name ?? a.name
+            name: b.name ?? a.name,
+            reasoningField: b.reasoningField ?? a.reasoningField,
+            reasoningContent: {
+                if let bText = b.reasoningContent, !bText.isEmpty { return bText }
+                return a.reasoningContent ?? b.reasoningContent
+            }()
         )
     }
 }

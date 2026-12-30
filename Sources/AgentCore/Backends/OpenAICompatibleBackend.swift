@@ -18,17 +18,21 @@ public actor OpenAICompatibleBackend: InferenceBackend {
     private let client: OpenAICompatibleClient
     private let host: String
     private let port: Int
+    private let compatibility: OpenAICompatibility
 
     public init(baseURL: URL, apiKey: String? = nil,
                 session: URLSession? = nil,
-                requestTimeout: TimeInterval = 600) {
+                requestTimeout: TimeInterval = 600,
+                compatibility: OpenAICompatibility = .default) {
         self.host = baseURL.host ?? "127.0.0.1"
         self.port = baseURL.port ?? 1234
+        self.compatibility = compatibility
         self.client = OpenAICompatibleClient(
             config: .init(
                 baseURL: baseURL,
                 bearerToken: apiKey,
-                requestTimeout: requestTimeout
+                requestTimeout: requestTimeout,
+                compatibility: compatibility
             ),
             session: session
         )
@@ -59,7 +63,7 @@ public actor OpenAICompatibleBackend: InferenceBackend {
 
     public nonisolated func stream(request: ChatRequest) -> AsyncThrowingStream<ChatChunk, Error> {
         let streamID = request.streamID
-        let body = Self.encode(request: request)
+        let body = Self.encode(request: request, compatibility: compatibility)
         return AsyncThrowingStream<ChatChunk, Error> { (continuation: AsyncThrowingStream<ChatChunk, Error>.Continuation) in
             let pump = Task {
                 do {
@@ -86,12 +90,17 @@ public actor OpenAICompatibleBackend: InferenceBackend {
         }
     }
 
-    private static func encode(request: ChatRequest) -> ChatCompletionRequestBody {
+    private static func encode(
+        request: ChatRequest,
+        compatibility: OpenAICompatibility = .default
+    ) -> ChatCompletionRequestBody {
         // Match LM Studio / Ollama / EXO encode: empty tool_calls / tools
         // must be omitted (nil), not sent as [] — some servers 400 on empty
         // arrays or treat them as "no function calling support".
         let wireMessages = ChatCompletionRequestBody.assembledWireMessages(
-            from: request.messages, emptyTextAsEmptyString: false)
+            from: request.messages,
+            emptyTextAsEmptyString: false,
+            compatibility: compatibility)
 
         let wireTools: [ChatCompletionRequestBody.WireTool]? = request.tools.isEmpty
             ? nil
@@ -108,6 +117,8 @@ public actor OpenAICompatibleBackend: InferenceBackend {
             sampling: request.sampling,
             stream: true
         )
+        body.maxTokensField = compatibility.maxTokensField
+        body.includeStreamUsage = compatibility.streamUsage
         if let thinking = request.thinking {
             ThinkingModelScanner.applyThinking(
                 to: &body.extraBody,

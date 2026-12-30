@@ -19,11 +19,18 @@ public actor OpenAICompatibleClient {
         /// llama-server cold-loads can take 30+ seconds for big models;
         /// shrinking this in production is a foot-gun.
         public let requestTimeout: TimeInterval
+        public let compatibility: OpenAICompatibility
 
-        public init(baseURL: URL, bearerToken: String? = nil, requestTimeout: TimeInterval = 600) {
+        public init(
+            baseURL: URL,
+            bearerToken: String? = nil,
+            requestTimeout: TimeInterval = 600,
+            compatibility: OpenAICompatibility = .default
+        ) {
             self.baseURL = baseURL
             self.bearerToken = bearerToken
             self.requestTimeout = requestTimeout
+            self.compatibility = compatibility
         }
     }
 
@@ -221,6 +228,10 @@ public actor OpenAICompatibleClient {
                                 // finish_reason already emitted as .done(tool_calls/…).
                                 // Still emit a terminal done if the stream never
                                 // sent finish_reason (some servers only send [DONE]).
+                                if config.compatibility.requireFinishReason && finishReason == nil && !emittedDoneChunk {
+                                    throw BackendError.decoding(
+                                        "stream ended without finish_reason (provider compatibility requires it)")
+                                }
                                 if !emittedDoneChunk {
                                     let terminal = ChatChunk.done(finishReason: "stop")
                                     Self.accumulateModelIO(
@@ -270,6 +281,10 @@ public actor OpenAICompatibleClient {
                         }
                         // Stream completed without an explicit [DONE] —
                         // finish normally (some servers omit the terminator).
+                        if config.compatibility.requireFinishReason && finishReason == nil {
+                            throw BackendError.decoding(
+                                "stream ended without finish_reason (provider compatibility requires it)")
+                        }
                         self.recordSettledModelIO(
                             streamID: streamID,
                             body: body,
@@ -469,6 +484,10 @@ public struct ChatCompletionRequestBody: Encodable, @unchecked Sendable {
     public var topP: Double
     public var maxTokens: Int?
     public var stream: Bool
+    /// Body field carrying `maxTokens` (`max_tokens` or `max_completion_tokens`).
+    public var maxTokensField: String = "max_tokens"
+    /// Whether streaming requests ask for a final usage chunk.
+    public var includeStreamUsage: Bool = true
     /// Extra keys injected at encode time (thinking/reasoning params).
     ///
     /// `[String: Any]` is non-Sendable because `Any` cannot be statically
@@ -512,11 +531,13 @@ public struct ChatCompletionRequestBody: Encodable, @unchecked Sendable {
         try c.encodeIfPresent(tools, forKey: DynamicKey(stringValue: "tools"))
         try c.encode(temperature, forKey: DynamicKey(stringValue: "temperature"))
         try c.encode(topP, forKey: DynamicKey(stringValue: "top_p"))
-        try c.encodeIfPresent(maxTokens, forKey: DynamicKey(stringValue: "max_tokens"))
+        let maxTokensKey = (maxTokensField == "max_completion_tokens")
+            ? "max_completion_tokens" : "max_tokens"
+        try c.encodeIfPresent(maxTokens, forKey: DynamicKey(stringValue: maxTokensKey))
         try c.encode(stream, forKey: DynamicKey(stringValue: "stream"))
         // Request per-response usage stats so the context meter can calibrate
         // to the model's actual token counts instead of the chars/4 estimate.
-        if stream {
+        if stream && includeStreamUsage {
             try c.encode(StreamOptions(includeUsage: true),
                          forKey: DynamicKey(stringValue: "stream_options"))
         }
@@ -595,19 +616,27 @@ public struct ChatCompletionRequestBody: Encodable, @unchecked Sendable {
         public let toolCallId: String?
         /// Tool-role `name` (llama.cpp / Unsloth). Nil for non-tool rows.
         public let name: String?
+        /// Compatibility: prior assistant reasoning field + value, encoded under a
+        /// provider-selected key when present.
+        public let reasoningField: String?
+        public let reasoningContent: String?
 
         public init(
             role: String,
             content: WireContent,
             toolCalls: [WireToolCall]? = nil,
             toolCallId: String? = nil,
-            name: String? = nil
+            name: String? = nil,
+            reasoningField: String? = nil,
+            reasoningContent: String? = nil
         ) {
             self.role = role
             self.content = content
             self.toolCalls = toolCalls
             self.toolCallId = toolCallId
             self.name = name
+            self.reasoningField = reasoningField
+            self.reasoningContent = reasoningContent
         }
 
         /// Convenience for text-only messages (nil content → JSON null).
@@ -616,15 +645,31 @@ public struct ChatCompletionRequestBody: Encodable, @unchecked Sendable {
             content: String?,
             toolCalls: [WireToolCall]? = nil,
             toolCallId: String? = nil,
-            name: String? = nil
+            name: String? = nil,
+            reasoningField: String? = nil,
+            reasoningContent: String? = nil
         ) {
             self.init(
                 role: role,
                 content: .text(content),
                 toolCalls: toolCalls,
                 toolCallId: toolCallId,
-                name: name
+                name: name,
+                reasoningField: reasoningField,
+                reasoningContent: reasoningContent
             )
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: DynamicKey.self)
+            try c.encode(role, forKey: DynamicKey(stringValue: "role"))
+            try c.encode(content, forKey: DynamicKey(stringValue: "content"))
+            try c.encodeIfPresent(toolCalls, forKey: DynamicKey(stringValue: "tool_calls"))
+            try c.encodeIfPresent(toolCallId, forKey: DynamicKey(stringValue: "tool_call_id"))
+            try c.encodeIfPresent(name, forKey: DynamicKey(stringValue: "name"))
+            if let field = reasoningField, let text = reasoningContent {
+                try c.encode(text, forKey: DynamicKey(stringValue: field))
+            }
         }
 
         /// Build wire content from a `ChatMessage`, including vision parts.
@@ -634,7 +679,8 @@ public struct ChatCompletionRequestBody: Encodable, @unchecked Sendable {
         ///   for non-tool assistant turns). When false, empty text → null.
         public static func from(
             _ msg: ChatMessage,
-            emptyTextAsEmptyString: Bool = false
+            emptyTextAsEmptyString: Bool = false,
+            compatibility: OpenAICompatibility = .default
         ) -> WireMessage {
             let wireToolCalls: [WireToolCall]? = msg.toolCalls.isEmpty
                 ? nil
@@ -645,12 +691,23 @@ public struct ChatCompletionRequestBody: Encodable, @unchecked Sendable {
                 for: msg,
                 emptyTextAsEmptyString: emptyTextAsEmptyString
             )
+            var reasoningField: String?
+            var reasoningText: String?
+            if msg.role == .assistant, let field = compatibility.reasoningField {
+                let existing = msg.reasoningContent ?? ""
+                if !existing.isEmpty || compatibility.requireReasoning {
+                    reasoningField = field
+                    reasoningText = existing
+                }
+            }
             return WireMessage(
                 role: msg.role.rawValue,
                 content: content,
                 toolCalls: wireToolCalls,
                 toolCallId: msg.toolCallID,
-                name: nil
+                name: nil,
+                reasoningField: reasoningField,
+                reasoningContent: reasoningText
             )
         }
 
@@ -733,17 +790,22 @@ public struct ChatCompletionChunk: Decodable {
         public let content: String?
         public let reasoningContent: String?
         public let thinking: String?
+        public let reasoning: String?
+        public let reasoningTextWire: String?
         public var toolCalls: [ToolCall]?
         enum CodingKeys: String, CodingKey {
             case content
             case reasoningContent = "reasoning_content"
             case thinking
+            case reasoning
+            case reasoningTextWire = "reasoning_text"
             case toolCalls = "tool_calls"
         }
 
         public var reasoningText: String? {
-            if let reasoningContent, !reasoningContent.isEmpty { return reasoningContent }
-            if let thinking, !thinking.isEmpty { return thinking }
+            for value in [reasoningContent, thinking, reasoning, reasoningTextWire] {
+                if let value, !value.isEmpty { return value }
+            }
             return nil
         }
     }
@@ -795,11 +857,20 @@ struct ChatCompletionResponse: Decodable {
             let role: String?
             let content: String?
             let reasoningContent: String?
+            let reasoning: String?
+            let reasoningText: String?
             let toolCalls: [ChatCompletionChunk.ToolCall]?
             enum CodingKeys: String, CodingKey {
-                case role, content
+                case role, content, reasoning
                 case reasoningContent = "reasoning_content"
+                case reasoningText = "reasoning_text"
                 case toolCalls = "tool_calls"
+            }
+            var resolvedReasoning: String? {
+                for value in [reasoningContent, reasoning, reasoningText] {
+                    if let value, !value.isEmpty { return value }
+                }
+                return nil
             }
         }
         let message: Message?
@@ -821,7 +892,7 @@ extension OpenAICompatibleClient {
         var out: [ChatChunk] = []
         var emittedDone = false
         for choice in decoded.choices {
-            let reasoning = choice.message?.reasoningContent ?? choice.delta?.reasoningText
+            let reasoning = choice.message?.resolvedReasoning ?? choice.delta?.reasoningText
             if let reasoning, !reasoning.isEmpty {
                 out.append(.reasoningDelta(reasoning))
             }
