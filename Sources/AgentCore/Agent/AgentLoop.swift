@@ -127,6 +127,11 @@ public actor AgentLoop {
         /// explicit cache routing (e.g. OpenAI Responses `prompt_cache_key`).
         public var promptCacheKey: String?
 
+        /// Skill catalogue budget in the system prompt. Hosts can lower this for
+        /// small-context models so skill metadata never starves tool schemas.
+        public var skillIndexMaxEntries: Int
+        public var skillIndexMaxDescriptionChars: Int
+
         /// Optional host-assigned checkpoint turn id. When supplied the
         /// per-turn CheckpointStore entry uses this id, letting the host tie
         /// file checkpoints to its own transcript turn for rewind.
@@ -187,6 +192,8 @@ public actor AgentLoop {
                     mcpServers: [MCPServerConfig] = [],
                     thinking: ThinkingRequestConfig? = nil,
                     promptCacheKey: String? = nil,
+                    skillIndexMaxEntries: Int = SkillDiscovery.maxIndexEntries,
+                    skillIndexMaxDescriptionChars: Int = SkillDiscovery.maxIndexDescriptionChars,
                     checkpointTurnID: UUID? = nil,
                     goalDescription: String? = nil,
                     goalSeedAttemptCount: Int = 0,
@@ -219,6 +226,8 @@ public actor AgentLoop {
             self.mcpServers = mcpServers
             self.thinking = thinking
             self.promptCacheKey = promptCacheKey
+            self.skillIndexMaxEntries = skillIndexMaxEntries
+            self.skillIndexMaxDescriptionChars = skillIndexMaxDescriptionChars
             self.checkpointTurnID = checkpointTurnID
             self.goalDescription = goalDescription
             self.goalSeedAttemptCount = goalSeedAttemptCount
@@ -498,7 +507,9 @@ public actor AgentLoop {
         let cachedSkillsIndex: String? = config.rawMode ? nil
             : SkillDiscovery.indexBlock(
                 projectRoot: convo.projectRoot,
-                worktreeRoot: convo.worktreeRootURL)
+                worktreeRoot: convo.worktreeRootURL,
+                maxEntries: config.skillIndexMaxEntries,
+                maxDescriptionChars: config.skillIndexMaxDescriptionChars)
 
         // Project memory: hybrid recall (Grok) + optional file inject.
         // Prefer projectRoot for AppSupport workspace identity so worktrees

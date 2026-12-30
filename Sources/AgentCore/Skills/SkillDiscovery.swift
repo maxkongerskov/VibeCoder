@@ -361,9 +361,9 @@ public enum SkillDiscovery {
             let desc = skill.description
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = desc.count > maxDescriptionChars
-                ? String(desc.prefix(maxDescriptionChars - 1)) + "…"
-                : desc
+            let clipped = maxDescriptionChars <= 0
+                ? ""
+                : (desc.count > maxDescriptionChars ? String(desc.prefix(maxDescriptionChars - 1)) + "…" : desc)
             if clipped.isEmpty {
                 lines.append("- `\(skill.name)`")
             } else {
@@ -381,14 +381,18 @@ public enum SkillDiscovery {
     public static func indexBlock(
         projectRoot: URL?,
         worktreeRoot: URL? = nil,
-        includeBundled: Bool = true
+        includeBundled: Bool = true,
+        maxEntries: Int = maxIndexEntries,
+        maxDescriptionChars: Int = maxIndexDescriptionChars
     ) -> String? {
-        indexBlock(skills: discover(
-            projectRoot: projectRoot,
-            worktreeRoot: worktreeRoot,
-            includeBundled: includeBundled,
-            metadataOnly: true
-        ))
+        indexBlock(
+            skills: discover(
+                projectRoot: projectRoot,
+                worktreeRoot: worktreeRoot,
+                includeBundled: includeBundled,
+                metadataOnly: true),
+            maxEntries: maxEntries,
+            maxDescriptionChars: maxDescriptionChars)
     }
 
     // MARK: - Format for model
